@@ -30,3 +30,7 @@ rm -rf theme-temp
 clone_retry https://github.com/ophub/luci-app-amlogic.git package-temp/luci-app-amlogic
 mv -f package-temp/luci-app-amlogic/luci-app-amlogic package/lean/
 rm -rf package-temp
+
+# Set default LAN IP
+DEFAULT_IP="${DEFAULT_IP:-192.168.5.120}"
+sed -i "s/192.168.1.1/${DEFAULT_IP}/g" package/base-files/files/bin/config_generate

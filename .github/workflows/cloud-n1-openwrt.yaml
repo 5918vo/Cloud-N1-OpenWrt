@@ -23,11 +23,14 @@ env:
   KERNEL_VERSION: latest
   KERNEL_REPO_URL: ophub/kernel
   KERNEL_TAG: stable
+  DEFAULT_IP: 192.168.5.120
 
 jobs:
   build_openwrt:
     name: Build OpenWrt and release
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
 
     steps:
 
@@ -207,7 +210,8 @@ jobs:
         KERNEL_REPO_URL: ${{ env.KERNEL_REPO_URL }}
         KERNEL_VERSION_NAME: ${{ steps.resolve_kernel.outputs.kernel_version }}
         KERNEL_AUTO_LATEST: false
-        WHOAMI: huangqian8
+        WHOAMI: ${{ github.repository_owner }}
+        OPENWRT_IP: ${{ env.DEFAULT_IP }}
 
     - name: Organize files
       id: organize
@@ -260,7 +264,7 @@ jobs:
         artifactErrorsFailBuild: true
         tag: ${{ env.tag_name }}
         commit: ${{ github.sha }}
-        token: ${{ secrets.actions_release }}
+        token: ${{ secrets.actions_release || github.token }}
         body: |
           编译使用版本:
           ${{ env.useVersionInfo }}
@@ -268,7 +272,7 @@ jobs:
           刷机固件简介：
             打包日期：${{ env.PACKAGED_OUTPUTDATE }}
             内核版本：${{ env.KERNEL_VERSION }}
-            默认IP：192.168.1.1 默认用户名密码： root/password
+            默认IP：${{ env.DEFAULT_IP }} 默认用户名密码： root/password
         artifacts: "${{ env.RELEASE_DIR }}/*"
 
     - name: Remove old Releases
@@ -278,7 +282,7 @@ jobs:
         keep_latest: 5
         delete_tags: true
       env:
-        GITHUB_TOKEN: ${{ secrets.actions_release }}
+        GITHUB_TOKEN: ${{ secrets.actions_release || github.token }}
 
   prune_runs:
     name: Clean up previous build runs
