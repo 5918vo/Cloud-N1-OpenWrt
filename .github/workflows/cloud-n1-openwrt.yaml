@@ -23,7 +23,7 @@ env:
   KERNEL_VERSION: latest
   KERNEL_REPO_URL: ophub/kernel
   KERNEL_TAG: stable
-  DEFAULT_IP: 192.168.5.120
+  DEFAULT_IP: 192.168.5.3
 
 jobs:
   build_openwrt:

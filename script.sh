@@ -32,5 +32,5 @@ mv -f package-temp/luci-app-amlogic/luci-app-amlogic package/lean/
 rm -rf package-temp
 
 # Set default LAN IP
-DEFAULT_IP="${DEFAULT_IP:-192.168.5.120}"
+DEFAULT_IP="${DEFAULT_IP:-192.168.5.3}"
 sed -i "s/192.168.1.1/${DEFAULT_IP}/g" package/base-files/files/bin/config_generate
