@@ -36,6 +36,9 @@ CONFIG_PACKAGE_ca-bundle=y
 CONFIG_PACKAGE_ca-certificates=y
 CONFIG_PACKAGE_openssl-util=y
 
+# magpie Bun 运行时依赖（libstdc++.so.6）
+CONFIG_PACKAGE_libstdcpp=y
+
 # Tailscale（tailnet 远程维护 / 唤醒）
 CONFIG_PACKAGE_tailscale=y
 CONFIG_PACKAGE_kmod-tun=y

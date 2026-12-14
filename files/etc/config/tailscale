@@ -4,35 +4,4 @@ config settings 'settings'
 	option port '41641'
 	option state_file '/etc/tailscale/tailscaled.state'
 	# default to using nftables - change below to 'iptables' if still using iptables
-	option fw_mode 'nftables'@@@@@ FILE:/etc/config/fstab
-
-config global
-	option anon_swap '0'
-	option anon_mount '1'
-	option auto_swap '0'
-	option auto_mount '1'
-	option delay_root '5'
-	option check_fs '0'
-
-config mount
-	option target '/rom'
-	option uuid '1a30e543-82fd-4895-84f8-9d92f0162532'
-	option enabled '1'
-	option enabled_fsck '1'
-	option fstype 'btrfs'
-	option options 'compress=zstd:6'
-
-config mount
-	option target '/boot'
-	option label 'EMMC_BOOT'
-	option enabled '1'
-	option enabled_fsck '1'
-	option fstype 'vfat'
-
-config mount
-	option target '/mnt/data'
-	option uuid '07428ade-875e-4b60-a12b-6942c663219a'
-	option fstype 'ext4'
-	option enabled '1'
-	option enabled_fsck '0'
-
+	option fw_mode 'nftables'
