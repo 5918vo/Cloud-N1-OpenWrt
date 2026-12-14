@@ -37,6 +37,11 @@ return view.extend({
 			return;
 		}
 
+		var svc = d.service || {};
+		this.refs.runSw.setRunning(!!svc.running);
+		this.refs.svcMeta.textContent = (svc.pid ? ('PID ' + svc.pid + ' · 内存 ' + n1api.fmtKb(svc.rss_kb)) : '未运行')
+			+ ' · 开机自启：' + (svc.enabled ? '开' : '关');
+
 		var metrics = d.metrics || {};
 		var caches = metrics.caches || {};
 		var self = this;
@@ -249,9 +254,31 @@ return view.extend({
 		});
 		this.refs.diagOut = E('pre', { 'class': 'n1-log', 'style': 'max-height:10em;margin-top:8px' }, '输入域名并点击查询，检测 127.0.0.1:53 的 A / AAAA 解析结果与耗时。');
 
+		this.refs.runSw = n1api.runningSwitch('mosdns', {
+			prefix: 'mosdns',
+			initial: false,
+			onChanged: function() { self.reloadData(); }
+		});
+		this.refs.svcMeta = E('span', { 'class': 'n1-muted n1-mono' }, '');
+
 		var node = E('div', { 'class': 'cbi-map' }, [
 			n1api.baseStyle(),
+			n1api.dashboardCss(),
 			E('h2', {}, 'DNS 与分流（mosdns）'),
+
+			E('div', { 'class': 'n1-mod-bar' }, [
+				E('div', { 'class': 'n1-mod-bar-item' }, [
+					this.refs.runSw.el,
+					this.refs.svcMeta
+				]),
+				E('div', { 'class': 'n1-mod-bar-item' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button n1-btn-sm',
+						'click': function() { self.reloadData(); }
+					}, '刷新状态')
+				])
+			]),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('div', { 'class': 'n1-card-head' }, [

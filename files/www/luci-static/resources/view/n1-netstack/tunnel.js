@@ -35,12 +35,14 @@ return view.extend({
 
 		var cf = d.cloudflared || {};
 		var cfSvc = cf.service || {};
+		this.refs.cfRunSw.setRunning(!!cfSvc.running);
 		this.refs.cfBadge.textContent = cfSvc.running ? '在线' : '离线';
 		this.refs.cfBadge.className = cfSvc.running ? 'label success' : 'label danger';
 		this.refs.cfMeta.textContent = '版本：' + (cf.version || 'unknown')
 			+ ' · PID：' + (cfSvc.pid || '—')
 			+ ' · 内存：' + (cfSvc.running ? n1api.fmtKb(cfSvc.rss_kb) : '—')
-			+ ' · HA 连接数：' + (cf.ha_connections || 0);
+			+ ' · HA 连接数：' + (cf.ha_connections || 0)
+			+ ' · 开机自启：' + (cfSvc.enabled ? '开' : '关');
 		this.refs.cfModeBadge.textContent = '模式：' + (cf.mode === 'token' ? 'Tunnel Token' : (cf.mode === 'credentials' ? '本地凭据 config.yml' : '未配置'));
 		this.refs.cfCredsBadge.textContent = cf.credentials_configured ? '本地 credentials：已就绪' : '本地 credentials：未配置';
 		this.refs.cfCredsBadge.className = cf.credentials_configured ? 'label success' : 'label warning';
@@ -60,11 +62,13 @@ return view.extend({
 		var tsUci = ts.uci || {};
 		var tsPrefs = ts.prefs || {};
 
+		this.refs.tsRunSw.setRunning(!!tsSvc.running);
 		this.refs.tsBadge.textContent = tsSvc.running ? ('在线 (' + (tsSt.state || 'Running') + ')') : '离线';
 		this.refs.tsBadge.className = (tsSvc.running && tsSt.state === 'Running') ? 'label success' : 'label warning';
 		this.refs.tsMeta.textContent = '节点名：' + (tsSt.hostname || '—')
 			+ ' · PID：' + (tsSvc.pid || '—')
-			+ ' · 内存：' + (tsSvc.running ? n1api.fmtKb(tsSvc.rss_kb) : '—');
+			+ ' · 内存：' + (tsSvc.running ? n1api.fmtKb(tsSvc.rss_kb) : '—')
+			+ ' · 开机自启：' + (tsSvc.enabled ? '开' : '关');
 		this.refs.tsIps.textContent = 'Tailscale IP：' + ((tsSt.ips && tsSt.ips.length) ? tsSt.ips.join(', ') : '—')
 			+ ' · fw_mode：' + (tsUci.fw_mode || 'nftables')
 			+ ' · 端口：' + (tsUci.port || 41641);
@@ -198,6 +202,17 @@ return view.extend({
 		this.data = initialData || {};
 		this.refs = {};
 
+		this.refs.cfRunSw = n1api.runningSwitch('cloudflared', {
+			prefix: 'cloudflared',
+			initial: false,
+			onChanged: function() { self.reloadData(); }
+		});
+		this.refs.tsRunSw = n1api.runningSwitch('tailscale', {
+			prefix: 'tailscale',
+			initial: false,
+			onChanged: function() { self.reloadData(); }
+		});
+
 		this.refs.cfBadge = E('span', { 'class': 'label' }, '—');
 		this.refs.cfMeta = E('div', { 'class': 'n1-mono', 'style': 'margin:6px 0' }, '');
 		this.refs.cfModeBadge = E('span', { 'class': 'label' }, '—');
@@ -234,6 +249,7 @@ return view.extend({
 
 		var node = E('div', { 'class': 'cbi-map' }, [
 			n1api.baseStyle(),
+			n1api.dashboardCss(),
 			E('h2', {}, '内网穿透与远程组网（Cloudflare Tunnel & Tailscale）'),
 
 			E('div', { 'class': 'cbi-section' }, [
@@ -241,8 +257,9 @@ return view.extend({
 					E('div', { 'class': 'n1-card-head' }, [
 						E('span', { 'class': 'n1-title' }, 'Cloudflare Tunnel (cloudflared)'),
 						E('div', { 'class': 'n1-badge-gap' }, [
+							this.refs.cfRunSw.el,
 							this.refs.cfBadge,
-							E('button', { 'class': 'btn cbi-button', 'click': function() { self.reloadData(); } }, '刷新')
+							E('button', { 'class': 'btn cbi-button n1-btn-sm', 'click': function() { self.reloadData(); } }, '刷新')
 						])
 					]),
 					this.refs.cfMeta,
@@ -291,7 +308,10 @@ return view.extend({
 				E('div', { 'class': 'n1-card' }, [
 					E('div', { 'class': 'n1-card-head' }, [
 						E('span', { 'class': 'n1-title' }, 'Tailscale 远程组网'),
-						this.refs.tsBadge
+						E('div', { 'class': 'n1-badge-gap' }, [
+							this.refs.tsRunSw.el,
+							this.refs.tsBadge
+						])
 					]),
 					this.refs.tsMeta,
 					this.refs.tsIps

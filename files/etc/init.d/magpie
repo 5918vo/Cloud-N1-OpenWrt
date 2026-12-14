@@ -40,7 +40,7 @@ web_key() {
 
 # 启动横幅会带一次 ?k=<web key> 链接，只为方便人点开；日志里不该留密钥，启动 25 秒后擦掉。
 scrub_log() {
-	sed -i 's/?k=[0-9a-f]\{16,64\}//g' /tmp/magpie.log 2>/dev/null
+	sed -i 's/?k=[A-Za-z0-9_-]\{8,128\}//g' /tmp/magpie.log 2>/dev/null
 	chmod 600 /tmp/magpie.log 2>/dev/null
 }
 

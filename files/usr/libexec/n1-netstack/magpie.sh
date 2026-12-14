@@ -1,8 +1,9 @@
 #!/bin/sh
-# magpie.sh — Tab 4 模型网关 (magpie) 状态、运行参数、Gateway Key 与版本运维
+# magpie.sh — Tab 4 模型网关 (magpie) 状态、运行参数、Gateway Key、Web Key 与版本运维
 # 安全约束：
-#   * 绝不读取或回显 .web-key、.gateway-key 或旧 Gateway Key 明文
-#   * 新建 Key 仅在单次响应返回供前端弹窗复制一次，不落盘日志
+#   * magpie-info 等常规接口绝不读取或回显 .web-key、.gateway-key 或旧 Gateway Key 明文
+#   * magpie-webkey-rotate / magpie-webkey-reveal 仅受 LuCI 管理员 rpcd 会话保护按需触发，绝不落盘日志
+#   * 新建 Gateway Key 仅在单次响应返回供前端弹窗复制一次，不落盘日志
 
 MAGPIE_ENV_CONF="$MAGPIE_DIR/config/env.conf"
 MAGPIE_PREV_BIN="$MAGPIE_DIR/bin/magpie.prev"
@@ -167,11 +168,18 @@ cmd_magpie_info() {
 	_keys="$(magpie_keys_json)"
 	_ts_ip="$(magpie_tailscale_ip4)"
 	_cf_host="$(magpie_cf_public_host "$MG_GW_PORT")"
+	_cf_web_host="$(magpie_cf_public_host "$MG_WEB_PORT")"
 
 	_lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
 	[ -n "$_lan_ip" ] || _lan_ip="192.168.5.3"
 	_lan_url="http://${_lan_ip}:${MG_GW_PORT}/v1"
 	_web_url="http://${_lan_ip}:${MG_WEB_PORT}/"
+	_web_lan="http://${_lan_ip}:${MG_WEB_PORT}"
+	if [ -n "$_cf_web_host" ]; then
+		_web_pub="https://${_cf_web_host}"
+	else
+		_web_pub=""
+	fi
 	if [ -n "$_cf_host" ]; then
 		_pub_v1="https://${_cf_host}/v1"
 	else
@@ -179,11 +187,14 @@ cmd_magpie_info() {
 	fi
 	if [ -n "$_ts_ip" ]; then
 		_ts_url="http://${_ts_ip}:${MG_GW_PORT}/v1"
+		_web_ts="http://${_ts_ip}:${MG_WEB_PORT}"
 	else
 		_ts_url=""
+		_web_ts=""
 	fi
 
 	[ -s "$MAGPIE_DIR/.web-key" ] && _wk=true || _wk=false
+	_wk_mtime="$(file_mtime "$MAGPIE_DIR/.web-key")"
 	[ -s "$MAGPIE_DIR/.gateway-key" ] && _gk=true || _gk=false
 	if pgrep -f '[u]pdate-magpie\.sh' >/dev/null 2>&1; then _upd_run=true; else _upd_run=false; fi
 
@@ -201,6 +212,7 @@ cmd_magpie_info() {
 		--argjson model_count "${_model_cnt:-0}" \
 		--argjson bun "$_bun" \
 		--argjson web_key_set "$_wk" \
+		--arg web_key_updated_at "$_wk_mtime" \
 		--argjson gw_key_set "$_gk" \
 		--argjson update_running "$_upd_run" \
 		--argjson gw_port "$MG_GW_PORT" \
@@ -214,6 +226,9 @@ cmd_magpie_info() {
 		--arg pub_v1 "$_pub_v1" \
 		--arg ts_url "$_ts_url" \
 		--arg web_url "$_web_url" \
+		--arg web_pub "$_web_pub" \
+		--arg web_lan "$_web_lan" \
+		--arg web_ts "$_web_ts" \
 		--argjson keys "$_keys" \
 		'{
 			ok: true,
@@ -232,13 +247,17 @@ cmd_magpie_info() {
 			model_count: $model_count,
 			bun: $bun,
 			web_key_configured: $web_key_set,
+			web_key_updated_at: $web_key_updated_at,
 			gateway_key_configured: $gw_key_set,
 			update_running: $update_running,
 			endpoints: {
 				lan: $lan_url,
 				public: $pub_v1,
 				tailscale: $ts_url,
-				web_console: $web_url
+				web_console: $web_url,
+				web_console_public: $web_pub,
+				web_console_lan: $web_lan,
+				web_console_tailscale: $web_ts
 			},
 			config: {
 				gateway_port: $gw_port,
@@ -284,7 +303,7 @@ web_key() {
 }
 
 scrub_log() {
-	sed -i 's/?k=[0-9a-f]\{16,64\}//g' /tmp/magpie.log 2>/dev/null
+	sed -i 's/?k=[A-Za-z0-9_-]\{8,128\}//g' /tmp/magpie.log 2>/dev/null
 	chmod 600 /tmp/magpie.log 2>/dev/null
 }
 
@@ -604,4 +623,185 @@ cmd_magpie_rollback() {
 	fi
 	json_err "回滚后网关健康检查未通过，已恢复原二进制"
 	exit 1
+}
+
+magpie_build_web_urls() {
+	magpie_load_env_defaults
+	_lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
+	[ -n "$_lan_ip" ] || _lan_ip="192.168.5.3"
+	_ts_ip="$(magpie_tailscale_ip4)"
+	_cf_web_host="$(magpie_cf_public_host "$MG_WEB_PORT")"
+
+	MG_WEB_LAN_BASE="http://${_lan_ip}:${MG_WEB_PORT}"
+	if [ -n "$_cf_web_host" ]; then
+		MG_WEB_PUB_BASE="https://${_cf_web_host}"
+	else
+		MG_WEB_PUB_BASE=""
+	fi
+	if [ -n "$_ts_ip" ]; then
+		MG_WEB_TS_BASE="http://${_ts_ip}:${MG_WEB_PORT}"
+	else
+		MG_WEB_TS_BASE=""
+	fi
+}
+
+# 更换 Magpie 控制台 Web Key（支持随机生成 32 位十六进制或自定义 Key，严格校验、原子落盘 chmod 600 并重启生效）
+# 绝不将新 Key 写入任何日志；仅本次 JSON 响应返回供前端弹窗一键复制。
+cmd_magpie_webkey_rotate() {
+	_custom_key=""
+	_dry_run=0
+	_in=""
+	if [ "$#" -gt 0 ]; then
+		_in="$(read_payload_to_file "$@")" || { json_err "无法读取请求参数"; exit 1; }
+		trap 'rm -f "$_in"' EXIT
+		if [ -s "$_in" ]; then
+			if jq -e 'type == "object"' "$_in" >/dev/null 2>&1; then
+				_custom_key="$(jq -r '.key // ""' "$_in" 2>/dev/null | tr -d '\r\n')"
+				_dr="$(jq -r 'if .dry_run == true then "1" else "0" end' "$_in" 2>/dev/null)"
+				[ "$_dr" = "1" ] && _dry_run=1
+			else
+				_custom_key="$(cat "$_in" 2>/dev/null | tr -d '\r\n')"
+			fi
+		fi
+	fi
+
+	_mode="random"
+	if [ -n "$_custom_key" ]; then
+		_mode="custom"
+		_len="${#_custom_key}"
+		if [ "$_len" -lt 16 ] || [ "$_len" -gt 128 ]; then
+			json_err "自定义 Web Key 长度须在 16 ~ 128 个字符之间"
+			exit 1
+		fi
+		if ! printf '%s' "$_custom_key" | grep -qE '^[A-Za-z0-9_-]{16,128}$'; then
+			json_err "自定义 Web Key 仅允许字母、数字、下划线(_)与短横线(-)"
+			exit 1
+		fi
+		_new_key="$_custom_key"
+	else
+		_new_key="$(head -c 16 /dev/urandom | hexdump -v -e '/1 "%02x"' 2>/dev/null | tr -d '\r\n')"
+		if [ "${#_new_key}" -ne 32 ]; then
+			json_err "随机生成 Web Key 失败"
+			exit 1
+		fi
+	fi
+
+	magpie_build_web_urls
+
+	if [ "$_dry_run" -eq 1 ]; then
+		jq -cn \
+			--arg mode "$_mode" \
+			--argjson key_length "${#_new_key}" \
+			--arg pub_base "$MG_WEB_PUB_BASE" \
+			--arg lan_base "$MG_WEB_LAN_BASE" \
+			--arg ts_base "$MG_WEB_TS_BASE" \
+			'{
+				ok: true,
+				dry_run: true,
+				mode: $mode,
+				key_length: $key_length,
+				public_url: $pub_base,
+				lan_url: $lan_base,
+				tailscale_url: $ts_base,
+				message: "Web Key 参数校验通过（干跑模式，未写入 .web-key 且未重启服务）"
+			}'
+		return 0
+	fi
+
+	_wk_file="$MAGPIE_DIR/.web-key"
+	_wk_tmp="$(mktemp "$MAGPIE_DIR/.web-key.tmp.XXXXXX" 2>/dev/null)" || { json_err "无法创建临时密钥文件"; exit 1; }
+	chmod 600 "$_wk_tmp" 2>/dev/null || true
+	printf '%s' "$_new_key" >"$_wk_tmp"
+	if [ -f "$_wk_file" ]; then
+		cp -p "$_wk_file" "${_wk_file}.bak" 2>/dev/null || true
+		chmod 600 "${_wk_file}.bak" 2>/dev/null || true
+	fi
+	if ! mv -f "$_wk_tmp" "$_wk_file"; then
+		rm -f "$_wk_tmp"
+		json_err "原子写入 .web-key 失败"
+		exit 1
+	fi
+	chmod 600 "$_wk_file" 2>/dev/null || true
+
+	/etc/init.d/magpie restart >/dev/null 2>&1 || true
+	if magpie_wait_healthy "$MG_GW_PORT"; then
+		sed -i 's/?k=[A-Za-z0-9_-]\{8,128\}//g' "$MAGPIE_LOG" 2>/dev/null || true
+		chmod 600 "$MAGPIE_LOG" 2>/dev/null || true
+		_pub_login=""
+		[ -n "$MG_WEB_PUB_BASE" ] && _pub_login="${MG_WEB_PUB_BASE}/?k=${_new_key}"
+		_lan_login="${MG_WEB_LAN_BASE}/?k=${_new_key}"
+		_ts_login=""
+		[ -n "$MG_WEB_TS_BASE" ] && _ts_login="${MG_WEB_TS_BASE}/?k=${_new_key}"
+
+		jq -cn \
+			--arg mode "$_mode" \
+			--arg web_key "$_new_key" \
+			--arg pub_url "$MG_WEB_PUB_BASE" \
+			--arg lan_url "$MG_WEB_LAN_BASE" \
+			--arg ts_url "$MG_WEB_TS_BASE" \
+			--arg pub_login "$_pub_login" \
+			--arg lan_login "$_lan_login" \
+			--arg ts_login "$_ts_login" \
+			'{
+				ok: true,
+				mode: $mode,
+				web_key: $web_key,
+				public_url: $pub_url,
+				lan_url: $lan_url,
+				tailscale_url: $ts_url,
+				public_login_url: $pub_login,
+				lan_login_url: $lan_login,
+				tailscale_login_url: $ts_login,
+				message: "Web Key 已原子更换并重启 Magpie 生效（请立即复制保存）"
+			}'
+		return 0
+	fi
+
+	# 重启健康检查未通过则回滚旧 .web-key
+	if [ -f "${_wk_file}.bak" ]; then
+		mv -f "${_wk_file}.bak" "$_wk_file" 2>/dev/null || true
+		chmod 600 "$_wk_file" 2>/dev/null || true
+		/etc/init.d/magpie restart >/dev/null 2>&1 || true
+	fi
+	json_err "更换 Web Key 后 Magpie 网关健康检查未通过，已回滚旧密钥"
+	exit 1
+}
+
+# 仅在管理员主动点击「复制当前登录链接」时按需读取 .web-key 返回，平时 magpie-info 绝不泄露
+cmd_magpie_webkey_reveal() {
+	_wk_file="$MAGPIE_DIR/.web-key"
+	if [ ! -r "$_wk_file" ] || [ ! -s "$_wk_file" ]; then
+		json_err "尚未生成 .web-key，请先启动 Magpie 或点击更换 Web Key"
+		exit 1
+	fi
+	_wk="$(head -n 1 "$_wk_file" 2>/dev/null | tr -d '\r\n')"
+	if [ -z "$_wk" ]; then
+		json_err ".web-key 内容为空"
+		exit 1
+	fi
+	magpie_build_web_urls
+	_pub_login=""
+	[ -n "$MG_WEB_PUB_BASE" ] && _pub_login="${MG_WEB_PUB_BASE}/?k=${_wk}"
+	_lan_login="${MG_WEB_LAN_BASE}/?k=${_wk}"
+	_ts_login=""
+	[ -n "$MG_WEB_TS_BASE" ] && _ts_login="${MG_WEB_TS_BASE}/?k=${_wk}"
+
+	jq -cn \
+		--arg web_key "$_wk" \
+		--arg pub_url "$MG_WEB_PUB_BASE" \
+		--arg lan_url "$MG_WEB_LAN_BASE" \
+		--arg ts_url "$MG_WEB_TS_BASE" \
+		--arg pub_login "$_pub_login" \
+		--arg lan_login "$_lan_login" \
+		--arg ts_login "$_ts_login" \
+		'{
+			ok: true,
+			web_key: $web_key,
+			public_url: $pub_url,
+			lan_url: $lan_url,
+			tailscale_url: $ts_url,
+			public_login_url: $pub_login,
+			lan_login_url: $lan_login,
+			tailscale_login_url: $ts_login
+		}'
 }

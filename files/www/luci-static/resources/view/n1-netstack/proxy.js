@@ -39,6 +39,15 @@ return view.extend({
 			return;
 		}
 
+		var svcs = d.services || {};
+		var mhSvc = svcs.mihomo || {};
+		var tpSvc = svcs['n1-tproxy'] || {};
+		this.refs.mhRunSw.setRunning(!!mhSvc.running);
+		this.refs.tpRunSw.setRunning(!!tpSvc.running);
+		this.refs.modMeta.textContent = 'mihomo PID ' + (mhSvc.pid || '—')
+			+ (mhSvc.running ? (' · 内存 ' + n1api.fmtKb(mhSvc.rss_kb)) : '')
+			+ ' · 自启：mihomo ' + (mhSvc.enabled ? '开' : '关') + ' / tproxy ' + (tpSvc.enabled ? '开' : '关');
+
 		var sub = d.subscription || {};
 		this.refs.subWidget.setStatus(!!sub.configured, sub.updated_at || sub.config_updated_at || '');
 
@@ -333,9 +342,37 @@ return view.extend({
 			E('div', { 'class': 'n1-card' }, [ E('strong', {}, '仅代理的设备 MAC 列表'), this.refs.tpWhiteMacs ])
 		]);
 
+		this.refs.mhRunSw = n1api.runningSwitch('mihomo', {
+			prefix: 'mihomo',
+			initial: false,
+			onChanged: function() { self.reloadData(); }
+		});
+		this.refs.tpRunSw = n1api.runningSwitch('n1-tproxy', {
+			prefix: 'n1-tproxy',
+			initial: false,
+			onChanged: function() { self.reloadData(); }
+		});
+		this.refs.modMeta = E('span', { 'class': 'n1-muted n1-mono' }, '');
+
 		var node = E('div', { 'class': 'cbi-map' }, [
 			n1api.baseStyle(),
+			n1api.dashboardCss(),
 			E('h2', {}, '代理与透明转发（mihomo & n1-tproxy）'),
+
+			E('div', { 'class': 'n1-mod-bar' }, [
+				E('div', { 'class': 'n1-mod-bar-item' }, [
+					this.refs.mhRunSw.el,
+					this.refs.tpRunSw.el,
+					this.refs.modMeta
+				]),
+				E('div', { 'class': 'n1-mod-bar-item' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button n1-btn-sm',
+						'click': function() { self.reloadData(); }
+					}, '刷新状态')
+				])
+			]),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '订阅源管理（只写不回显）'),

@@ -199,7 +199,29 @@ cmd_proxy_info() {
 
 	_tp_json="$(read_tproxy_conf_json)"
 
+	_mh_pid="$(pid_of mihomo)"
+	_mh_rss="$(rss_of_pid "$_mh_pid")"
+	_mh_en="$(svc_enabled mihomo)"
+	if [ -n "$_mh_pid" ]; then
+		_mh_run=true
+		_mh_ports="$(ports_to_json_array "$(ports_of_pid "$_mh_pid")")"
+		_mh_pid_json="$_mh_pid"
+	else
+		_mh_run=false
+		_mh_ports="[]"
+		_mh_pid_json="null"
+	fi
+	_tp_en="$(svc_enabled n1-tproxy)"
+	if nft_table_exists ip n1_tproxy; then _tp_run=true; else _tp_run=false; fi
+
 	jq -cn \
+		--argjson mh_run "$_mh_run" \
+		--argjson mh_en "$_mh_en" \
+		--argjson mh_pid "$_mh_pid_json" \
+		--argjson mh_rss "${_mh_rss:-0}" \
+		--argjson mh_ports "$_mh_ports" \
+		--argjson tp_run "$_tp_run" \
+		--argjson tp_en "$_tp_en" \
 		--argjson sub_set "$_sub_set" \
 		--arg sub_upd "$_sub_upd" \
 		--arg cfg_upd "$_cfg_upd" \
@@ -209,6 +231,10 @@ cmd_proxy_info() {
 		--argjson tproxy "$_tp_json" \
 		'{
 			ok: true,
+			services: {
+				mihomo: { running: $mh_run, enabled: $mh_en, pid: $mh_pid, rss_kb: $mh_rss, ports: $mh_ports },
+				"n1-tproxy": { running: $tp_run, enabled: $tp_en, pid: null, rss_kb: 0, ports: (if $tp_run then ["7893(nft)"] else [] end) }
+			},
 			subscription: {
 				configured: $sub_set,
 				updated_at: $sub_upd,

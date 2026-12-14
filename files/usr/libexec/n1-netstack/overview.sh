@@ -1,12 +1,12 @@
 #!/bin/sh
-# overview.sh — Tab 1 总览与自启 + Tab 4/Tab 5 一期只读基础状态占位
+# overview.sh — Tab 1 3 层实时监控台（KPI 监控卡 / 2x3 服务矩阵 / 链路拓扑 + Watchdog & 事件流）
 
 ts_status_json() {
 	if ! command -v tailscale >/dev/null 2>&1; then
-		echo '{"state":"unknown","ips":[],"hostname":""}'
+		echo '{"state":"unknown","ips":[],"hostname":"","dns_name":"","online":false,"peer_count":0}'
 		return
 	fi
-	_tmp="$(mktemp /tmp/n1-ts.XXXXXX 2>/dev/null)" || { echo '{"state":"unknown","ips":[],"hostname":""}'; return; }
+	_tmp="$(mktemp /tmp/n1-ts.XXXXXX 2>/dev/null)" || { echo '{"state":"unknown","ips":[],"hostname":"","dns_name":"","online":false,"peer_count":0}'; return; }
 	run_tmo 4 tailscale status --json >"$_tmp" 2>/dev/null || true
 	if [ -s "$_tmp" ]; then
 		jq -c '{
@@ -16,9 +16,9 @@ ts_status_json() {
 			dns_name: (.Self.DNSName // ""),
 			online: (.Self.Online // false),
 			peer_count: ((.Peer // {}) | length)
-		}' "$_tmp" 2>/dev/null || echo '{"state":"unknown","ips":[],"hostname":""}'
+		}' "$_tmp" 2>/dev/null || echo '{"state":"unknown","ips":[],"hostname":"","dns_name":"","online":false,"peer_count":0}'
 	else
-		echo '{"state":"unknown","ips":[],"hostname":""}'
+		echo '{"state":"unknown","ips":[],"hostname":"","dns_name":"","online":false,"peer_count":0}'
 	fi
 	rm -f "$_tmp"
 }
@@ -93,8 +93,21 @@ system_info_json() {
 	[ -n "$_st_avail" ] || _st_avail=0
 	[ -n "$_st_pct" ] || _st_pct=0
 
+	_tmp_line="$(df -k /tmp 2>/dev/null | awk 'NR==2 {print $2, $3, $4, $5}')"
+	_tmp_total="$(printf '%s' "$_tmp_line" | awk '{print $1}')"
+	_tmp_used="$(printf '%s' "$_tmp_line" | awk '{print $2}')"
+	_tmp_avail="$(printf '%s' "$_tmp_line" | awk '{print $3}')"
+	_tmp_pct="$(printf '%s' "$_tmp_line" | awk '{gsub(/%/,"",$4); print $4}')"
+	[ -n "$_tmp_total" ] || _tmp_total=0
+	[ -n "$_tmp_used" ] || _tmp_used=0
+	[ -n "$_tmp_avail" ] || _tmp_avail=0
+	[ -n "$_tmp_pct" ] || _tmp_pct=0
+
 	_up_sec="$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)"
 	_load="$(awk '{print $1, $2, $3}' /proc/loadavg 2>/dev/null || echo "")"
+	_load_1="$(printf '%s' "$_load" | awk '{print $1}')"
+	_load_5="$(printf '%s' "$_load" | awk '{print $2}')"
+	_load_15="$(printf '%s' "$_load" | awk '{print $3}')"
 
 	jq -cn \
 		--argjson mem_total "$_mem_total" \
@@ -105,8 +118,15 @@ system_info_json() {
 		--argjson st_used "$_st_used" \
 		--argjson st_avail "$_st_avail" \
 		--argjson st_pct "$_st_pct" \
+		--argjson tmp_total "$_tmp_total" \
+		--argjson tmp_used "$_tmp_used" \
+		--argjson tmp_avail "$_tmp_avail" \
+		--argjson tmp_pct "$_tmp_pct" \
 		--argjson uptime_s "$_up_sec" \
 		--arg load "$_load" \
+		--arg load_1 "${_load_1:-0.00}" \
+		--arg load_5 "${_load_5:-0.00}" \
+		--arg load_15 "${_load_15:-0.00}" \
 		'{
 			mem_total_kb: $mem_total,
 			mem_avail_kb: $mem_avail,
@@ -117,9 +137,178 @@ system_info_json() {
 			storage_used_kb: $st_used,
 			storage_avail_kb: $st_avail,
 			storage_pct: $st_pct,
+			tmp_path: "/tmp",
+			tmp_total_kb: $tmp_total,
+			tmp_used_kb: $tmp_used,
+			tmp_avail_kb: $tmp_avail,
+			tmp_pct: $tmp_pct,
 			uptime_s: $uptime_s,
-			load: $load
+			load: $load,
+			load_1: $load_1,
+			load_5: $load_5,
+			load_15: $load_15
 		}'
+}
+
+overview_dns_metrics_json() {
+	_lat=-1
+	_t0="$(now_ms)"
+	if run_tmo 2 nslookup www.baidu.com 127.0.0.1 >/dev/null 2>&1; then
+		_t1="$(now_ms)"
+		_lat=$((_t1 - _t0))
+		[ "$_lat" -lt 0 ] && _lat=0
+	fi
+
+	_tmp="$(mktemp /tmp/n1-ovdns.XXXXXX 2>/dev/null)" || {
+		jq -cn --argjson lat "$_lat" '{reachable:false, query_total:0, hit_total:0, lazy_hit_total:0, size_current:0, hit_rate:0, local_latency_ms:$lat}'
+		return
+	}
+	if ! run_tmo 2 curl -fsS http://127.0.0.1:9090/metrics >"$_tmp" 2>/dev/null; then
+		rm -f "$_tmp"
+		jq -cn --argjson lat "$_lat" '{reachable:false, query_total:0, hit_total:0, lazy_hit_total:0, size_current:0, hit_rate:0, local_latency_ms:$lat}'
+		return
+	fi
+
+	awk -v lat="$_lat" '
+		/^mosdns_cache_query_total\{/    { q += ($2 + 0) }
+		/^mosdns_cache_hit_total\{/      { h += ($2 + 0) }
+		/^mosdns_cache_lazy_hit_total\{/ { lh += ($2 + 0) }
+		/^mosdns_cache_size_current\{/   { sz += ($2 + 0) }
+		END {
+			rate = (q > 0) ? (h * 100.0 / q) : 0
+			printf "{\"reachable\":true,\"query_total\":%d,\"hit_total\":%d,\"lazy_hit_total\":%d,\"size_current\":%d,\"hit_rate\":%.1f,\"local_latency_ms\":%d}\n", q, h, lh, sz, rate, lat
+		}
+	' "$_tmp"
+	rm -f "$_tmp"
+}
+
+overview_magpie_metrics_json() {
+	_gw_port=3425
+	_web_port=3430
+	if [ -r "$MAGPIE_DIR/config/env.conf" ]; then
+		_gp="$(sed -n 's/^MG_GW_PORT=//p' "$MAGPIE_DIR/config/env.conf" | head -n 1 | tr -d "\"'\r\n ")"
+		_wp="$(sed -n 's/^MG_WEB_PORT=//p' "$MAGPIE_DIR/config/env.conf" | head -n 1 | tr -d "\"'\r\n ")"
+		case "$_gp" in ''|*[!0-9]*) ;; *) _gw_port="$_gp" ;; esac
+		case "$_wp" in ''|*[!0-9]*) ;; *) _web_port="$_wp" ;; esac
+	fi
+
+	_gw_ok=false
+	_model_cnt=0
+	_tmp="$(mktemp /tmp/n1-ovmg.XXXXXX 2>/dev/null)" || _tmp=""
+	if [ -n "$_tmp" ]; then
+		_code="$(run_tmo 5 curl -s --connect-timeout 2 --max-time 4 -o "$_tmp" -w '%{http_code}' "http://127.0.0.1:${_gw_port}/v1/models" 2>/dev/null || echo 000)"
+		if [ "$_code" = "200" ]; then
+			_gw_ok=true
+			_model_cnt="$(jq '(.data // []) | length' "$_tmp" 2>/dev/null || echo 0)"
+		fi
+		rm -f "$_tmp"
+	fi
+
+	_web_ok=false
+	_wcode="$(run_tmo 2 curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${_web_port}/" 2>/dev/null || echo 000)"
+	case "$_wcode" in 200|301|302|303|401|403) _web_ok=true ;; esac
+
+	_usage_file="$MAGPIE_DIR/config/magpie/usage.jsonl"
+	_u_total=0
+	_u_today=0
+	if [ -r "$_usage_file" ]; then
+		_u_total="$(wc -l < "$_usage_file" 2>/dev/null | tr -d ' ')"
+		[ -n "$_u_total" ] || _u_total=0
+		# 计算本地当日 00:00:00 对应的 UTC ISO 前缀，用于精准统计今日调用次数
+		_day_start_utc=""
+		if command -v ucode >/dev/null 2>&1; then
+			_day_start_utc="$(ucode -e '
+				let now = time();
+				let lt = localtime(now);
+				let sod = now - (lt.hour * 3600 + lt.min * 60 + lt.sec);
+				let gt = gmtime(sod);
+				printf("%04d-%02d-%02dT%02d:%02d:%02dZ", gt.year, gt.mon, gt.mday, gt.hour, gt.min, gt.sec);
+			' 2>/dev/null || true)"
+		fi
+		if [ -n "$_day_start_utc" ]; then
+			_u_today="$(awk -v start="$_day_start_utc" '
+				{
+					i = index($0, "\"t\":\"")
+					if (i > 0) {
+						ts = substr($0, i + 5, 20)
+						if (ts >= start) c++
+					}
+				}
+				END { print c + 0 }
+			' "$_usage_file" 2>/dev/null || echo 0)"
+		else
+			_today_utc="$(date -u '+%Y-%m-%d')"
+			_u_today="$(grep -c "\"t\":\"${_today_utc}" "$_usage_file" 2>/dev/null || echo 0)"
+		fi
+	fi
+
+	jq -cn \
+		--argjson gateway_ok "$_gw_ok" \
+		--argjson web_ok "$_web_ok" \
+		--argjson model_count "${_model_cnt:-0}" \
+		--argjson usage_today "${_u_today:-0}" \
+		--argjson usage_total "${_u_total:-0}" \
+		'{
+			gateway_ok: $gateway_ok,
+			web_ok: $web_ok,
+			model_count: $model_count,
+			usage_today: $usage_today,
+			usage_total: $usage_total
+		}'
+}
+
+overview_crons_json() {
+	_parse_one() {
+		_id="$1"
+		_label="$2"
+		_pat="$3"
+		_en=false
+		_sched="未配置"
+		if [ -r "$CRONTAB_FILE" ]; then
+			_line="$(grep "$_pat" "$CRONTAB_FILE" 2>/dev/null | head -n 1)"
+			if [ -n "$_line" ]; then
+				case "$_line" in
+				\#DISABLED*)
+					_en=false
+					_clean="$(printf '%s' "$_line" | sed 's/^#DISABLED[[:space:]]*//')"
+					;;
+				\#*)
+					_en=false
+					_clean="$(printf '%s' "$_line" | sed 's/^#[[:space:]]*//')"
+					;;
+				*)
+					_en=true
+					_clean="$_line"
+					;;
+				esac
+				_sched="$(printf '%s' "$_clean" | awk '{print $1" "$2" "$3" "$4" "$5}')"
+			fi
+		fi
+		jq -cn --arg id "$_id" --arg label "$_label" --arg schedule "$_sched" --argjson enabled "$_en" \
+			'{id:$id, label:$label, schedule:$schedule, enabled:$enabled}'
+	}
+
+	_c1="$(_parse_one "watchdog" "Watchdog 探活" 'watchdog\.sh')"
+	_c2="$(_parse_one "rules" "规则与订阅更新" 'update-rules-and-sub\.sh')"
+	_c3="$(_parse_one "magpie" "Magpie 自动更新" 'update-magpie\.sh')"
+	printf '[%s,%s,%s]\n' "$_c1" "$_c2" "$_c3"
+}
+
+overview_recent_events_json() {
+	_tmp="$(mktemp /tmp/n1-ovev.XXXXXX 2>/dev/null)" || { echo "[]"; return; }
+	{
+		if [ -r "$WATCH_LOG" ]; then
+			tail -n 12 "$WATCH_LOG" 2>/dev/null | sed 's/^/[watchdog] /'
+		fi
+		if [ -r "$UPDATE_LOG" ]; then
+			tail -n 4 "$UPDATE_LOG" 2>/dev/null | sed '/^[[:space:]]*$/d; s/^/[update] /'
+		fi
+		if [ -r "$MAGPIE_UPDATE_LOG" ]; then
+			tail -n 4 "$MAGPIE_UPDATE_LOG" 2>/dev/null | sed '/^[[:space:]]*$/d; s/^/[magpie-upd] /'
+		fi
+	} | redact_stream | sed '/^[[:space:]]*$/d' | tail -n 8 >"$_tmp" 2>/dev/null || : >"$_tmp"
+	jq -Rn '[inputs | select(length > 0)]' <"$_tmp" 2>/dev/null || echo "[]"
+	rm -f "$_tmp"
 }
 
 cmd_overview() {
@@ -152,6 +341,40 @@ cmd_overview() {
 	_s_ts="$(svc_entry_json tailscale tailscaled "$_ts_state" "$_ts_state")"
 
 	_sys="$(system_info_json)"
+	_dns_m="$(overview_dns_metrics_json)"
+	_mg_m="$(overview_magpie_metrics_json)"
+	_crons="$(overview_crons_json)"
+	_events="$(overview_recent_events_json)"
+
+	# Proxy & Tunnel 指标
+	_p7890_ok=false
+	_p7893_ok=false
+	if printf '%s' "$_s_mihomo" | jq -e '(.ports // []) | index("7890") != null' >/dev/null 2>&1; then
+		_p7890_ok=true
+	fi
+	if printf '%s' "$_s_mihomo" | jq -e '(.ports // []) | index("7893") != null' >/dev/null 2>&1; then
+		_p7893_ok=true
+	fi
+
+	if nft_table_exists ip n1_tproxy; then
+		_nft_tp=true
+		_tp_rules="$(nft -a list chain ip n1_tproxy prerouting 2>/dev/null | grep -c '# handle' || echo 0)"
+	else
+		_nft_tp=false
+		_tp_rules=0
+	fi
+	if nft_table_exists inet fw4; then _nft_fw4=true; else _nft_fw4=false; fi
+	_cn_ip_cnt="$(file_lines "$MOSDNS_RULES_DIR/china_ip_list.txt")"
+
+	_cf_ha=0
+	_cf_m="$(run_tmo 2 curl -fsS http://127.0.0.1:20241/metrics 2>/dev/null || true)"
+	if [ -n "$_cf_m" ]; then
+		_cf_ha="$(printf '%s\n' "$_cf_m" | awk '/^cloudflared_tunnel_ha_connections[[:space:]]/ {printf "%d", $2; found=1} END {if (!found) print 0}')"
+	fi
+	_cf_hosts="[]"
+	if [ -r "$CF_CONF" ]; then
+		_cf_hosts="$(awk '/^[[:space:]]*-[[:space:]]*hostname:/ { sub(/.*hostname:[[:space:]]*/, ""); gsub(/["'\''\r ]/, ""); if ($0 != "") print }' "$CF_CONF" 2>/dev/null | jq -R . | jq -cs .)"
+	fi
 
 	_gfw="$MOSDNS_RULES_DIR/gfw_domains.txt"
 	_r_upd="$(file_mtime "$_gfw")"
@@ -169,9 +392,6 @@ cmd_overview() {
 		_upd_run=false
 	fi
 
-	if nft_table_exists ip n1_tproxy; then _nft_tp=true; else _nft_tp=false; fi
-	if nft_table_exists inet fw4; then _nft_fw4=true; else _nft_fw4=false; fi
-
 	_wd="null"
 	if [ -r "$WATCH_STATE" ] && jq -e '.ts' "$WATCH_STATE" >/dev/null 2>&1; then
 		_wd="$(cat "$WATCH_STATE" 2>/dev/null)"
@@ -188,30 +408,72 @@ cmd_overview() {
 		--argjson magpie "$_s_magpie" \
 		--argjson cloudflared "$_s_cf" \
 		--argjson tailscale "$_s_ts" \
+		--argjson ts_info "$_ts_info" \
 		--argjson system "$_sys" \
+		--argjson dns_metrics "$_dns_m" \
+		--argjson magpie_metrics "$_mg_m" \
+		--argjson p7890_ok "$_p7890_ok" \
+		--argjson p7893_ok "$_p7893_ok" \
 		--argjson nft_tp "$_nft_tp" \
 		--argjson nft_fw4 "$_nft_fw4" \
+		--arg tp_mode "$_tp_mode" \
+		--argjson tp_rules "${_tp_rules:-0}" \
+		--argjson cn_ip_cnt "${_cn_ip_cnt:-0}" \
+		--argjson cf_ha "${_cf_ha:-0}" \
+		--argjson cf_hosts "$_cf_hosts" \
 		--arg r_upd "$_r_upd" \
 		--argjson r_age "$_r_age" \
 		--argjson upd_run "$_upd_run" \
 		--argjson watchdog "$_wd" \
-		'{
+		--argjson crons "$_crons" \
+		--argjson events "$_events" \
+		'
+		{
+			mosdns: $mosdns,
+			mihomo: $mihomo,
+			"n1-tproxy": $tproxy,
+			magpie: $magpie,
+			cloudflared: $cloudflared,
+			tailscale: $tailscale
+		} as $svcs |
+		([$svcs[] | select(.running == true)] | length) as $run_cnt |
+		{
 			ok: true,
 			ts: $ts,
 			openwrt: $openwrt,
-			services: {
-				mosdns: $mosdns,
-				mihomo: $mihomo,
-				"n1-tproxy": $tproxy,
-				magpie: $magpie,
-				cloudflared: $cloudflared,
-				tailscale: $tailscale
-			},
+			running_count: $run_cnt,
+			total_count: 6,
+			services: $svcs,
 			system: $system,
+			dns_metrics: $dns_metrics,
+			proxy_metrics: {
+				port_7890_ok: $p7890_ok,
+				port_7893_ok: $p7893_ok,
+				tproxy_active: $nft_tp,
+				tproxy_mode: $tp_mode,
+				tproxy_rules_count: $tp_rules,
+				tproxy_bypass_cidrs: $cn_ip_cnt,
+				cf_ha_connections: $cf_ha,
+				cf_ha_target: 4,
+				cf_ingress_hosts: $cf_hosts
+			},
+			magpie_metrics: $magpie_metrics,
+			tailscale: $ts_info,
+			topology: {
+				lan_dns_ok: ($mosdns.running and ($dns_metrics.local_latency_ms >= 0)),
+				tproxy_ok: $nft_tp,
+				mihomo_ok: ($mihomo.running and $p7890_ok),
+				cf_ok: ($cloudflared.running and ($cf_ha > 0)),
+				cf_ha: $cf_ha,
+				magpie_gw_ok: ($magpie.running and $magpie_metrics.gateway_ok),
+				magpie_web_ok: ($magpie.running and $magpie_metrics.web_ok)
+			},
 			nft: { n1_tproxy: $nft_tp, fw4: $nft_fw4 },
 			rules: { last_update: $r_upd, age_s: $r_age },
 			update_running: $upd_run,
-			watchdog: $watchdog
+			watchdog: $watchdog,
+			crons: $crons,
+			recent_events: $events
 		}'
 }
 
@@ -299,89 +561,4 @@ cmd_watchdog_run() {
 	fi
 	jq -cn --argjson rc "$_rc" --argjson state "$_st" \
 		'{ok: ($rc == 0), exit_code: $rc, state: $state, message: (if $rc == 0 then "Watchdog 自检全部健康" else "Watchdog 自检发现异常，请查看日志" end)}'
-}
-
-# Tab 4 一期占位只读状态（零密钥回显）
-cmd_magpie_status() {
-	_ver=""
-	[ -x "$MAGPIE_BIN" ] && _ver="$("$MAGPIE_BIN" --version 2>/dev/null | awk '{print $2}' | head -n 1)"
-	_svc="$(svc_entry_json magpie magpie "$_ver")"
-	_m_cnt=0
-	_gw_ok=false
-	_tmp="$(mktemp /tmp/n1-mg.XXXXXX 2>/dev/null)" || _tmp=""
-	if [ -n "$_tmp" ]; then
-		_code="$(run_tmo 3 curl -s -o "$_tmp" -w '%{http_code}' http://127.0.0.1:3425/v1/models 2>/dev/null || echo 000)"
-		if [ "$_code" = "200" ]; then
-			_gw_ok=true
-			_m_cnt="$(jq '(.data // []) | length' "$_tmp" 2>/dev/null || echo 0)"
-		fi
-		rm -f "$_tmp"
-	fi
-	[ -s "$MAGPIE_DIR/.web-key" ] && _wk=true || _wk=false
-	[ -s "$MAGPIE_DIR/.gateway-key" ] && _gk=true || _gk=false
-	jq -cn \
-		--argjson service "$_svc" \
-		--arg version "${_ver:-unknown}" \
-		--argjson gateway_ok "$_gw_ok" \
-		--argjson model_count "${_m_cnt:-0}" \
-		--argjson web_key_set "$_wk" \
-		--argjson gateway_key_set "$_gk" \
-		'{
-			ok: true,
-			phase: "p1-readonly",
-			service: $service,
-			version: $version,
-			gateway_addr: "0.0.0.0:3425",
-			web_addr: "0.0.0.0:3430",
-			gateway_ok: $gateway_ok,
-			model_count: $model_count,
-			web_key_configured: $web_key_set,
-			gateway_key_configured: $gateway_key_set
-		}'
-}
-
-# Tab 5 一期占位只读状态（零密钥回显）
-cmd_tunnel_status() {
-	_cf_ver=""
-	command -v cloudflared >/dev/null 2>&1 && _cf_ver="$(cloudflared --version 2>/dev/null | awk '{print $3}' | head -n 1)"
-	_cf_mode="unconfigured"
-	if [ -s "$CF_CONF" ]; then
-		_cf_mode="credentials"
-	elif [ -s "$CF_TOKEN_FILE" ]; then
-		_cf_mode="token"
-	fi
-	_cf_svc="$(svc_entry_json cloudflared cloudflared "$_cf_mode")"
-	_cf_hosts="[]"
-	if [ -r "$CF_CONF" ]; then
-		_cf_hosts="$(awk '/^[[:space:]]*-[[:space:]]*hostname:/ { sub(/.*hostname:[[:space:]]*/, ""); gsub(/["'\''\r ]/, ""); if ($0 != "") print }' "$CF_CONF" 2>/dev/null | jq -R . | jq -cs .)"
-	fi
-	[ -s "$CF_TOKEN_FILE" ] && _cf_tok=true || _cf_tok=false
-
-	_ts_info="$(ts_status_json)"
-	_ts_state="$(printf '%s' "$_ts_info" | jq -r '.state // "unknown"' 2>/dev/null || echo "unknown")"
-	_ts_svc="$(svc_entry_json tailscale tailscaled "$_ts_state" "$_ts_state")"
-
-	jq -cn \
-		--argjson cf_service "$_cf_svc" \
-		--arg cf_ver "${_cf_ver:-unknown}" \
-		--arg cf_mode "$_cf_mode" \
-		--argjson cf_hosts "$_cf_hosts" \
-		--argjson cf_token_set "$_cf_tok" \
-		--argjson ts_service "$_ts_svc" \
-		--argjson ts_info "$_ts_info" \
-		'{
-			ok: true,
-			phase: "p1-readonly",
-			cloudflared: {
-				service: $cf_service,
-				version: $cf_ver,
-				mode: $cf_mode,
-				ingress_hosts: $cf_hosts,
-				token_configured: $cf_token_set
-			},
-			tailscale: {
-				service: $ts_service,
-				status: $ts_info
-			}
-		}'
 }

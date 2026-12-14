@@ -5,40 +5,12 @@
 
 /*
  * Tab 4: 模型网关（magpie）
- * 严格脱敏：绝不回显 .web-key、.gateway-key 或已有 Gateway Key 明文；
- * 新建 Key 仅在本次响应弹窗中展示一次供复制。
+ * 严格脱敏：常规 magpie-info 绝不回显 .web-key、.gateway-key 或已有 Gateway Key 明文；
+ * Web Key 仅在管理员主动点击「复制当前登录链接」或「更换 Web Key」时按需返回并在前端临时弹窗提供一键复制。
  */
 
-function copyText(text) {
-	if (!text) return;
-	if (navigator.clipboard && navigator.clipboard.writeText) {
-		navigator.clipboard.writeText(text).then(function() {
-			n1api.toast('已复制到剪贴板', 'info');
-		}).catch(function() {
-			fallbackCopy(text);
-		});
-	}
-	else {
-		fallbackCopy(text);
-	}
-}
-
-function fallbackCopy(text) {
-	try {
-		var ta = document.createElement('textarea');
-		ta.value = text;
-		ta.style.position = 'fixed';
-		ta.style.opacity = '0';
-		document.body.appendChild(ta);
-		ta.focus();
-		ta.select();
-		document.execCommand('copy');
-		document.body.removeChild(ta);
-		n1api.toast('已复制到剪贴板', 'info');
-	}
-	catch (e) {
-		n1api.toast('浏览器限制无法自动复制，请手动选择复制', 'warning');
-	}
+function copyText(text, msg) {
+	return n1api.copyText(text, msg);
 }
 
 return view.extend({
@@ -59,7 +31,6 @@ return view.extend({
 	},
 
 	populate: function() {
-		var self = this;
 		var d = this.data || {};
 		if (!d.ok) {
 			n1api.toast('读取 Magpie 信息失败：' + (d.message || '未知错误'), 'danger');
@@ -70,6 +41,9 @@ return view.extend({
 		var bun = d.bun || {};
 		var ep = d.endpoints || {};
 		var cfg = d.config || {};
+
+		this.refs.runSw.setRunning(!!svc.running);
+		this.refs.modAutoText.textContent = '开机自启：' + (svc.enabled ? '开' : '关');
 
 		this.refs.svcBadge.textContent = svc.running ? '在线' : '离线';
 		this.refs.svcBadge.className = svc.running ? 'label success' : 'label danger';
@@ -89,9 +63,14 @@ return view.extend({
 		this.refs.epLan.textContent = ep.lan || '—';
 		this.refs.epPub.textContent = ep.public || '—';
 		this.refs.epTs.textContent = ep.tailscale || '（Tailscale 未就绪）';
-		this.refs.webConsoleBtn.onclick = function() {
-			if (ep.web_console) window.open(ep.web_console, '_blank', 'noopener,noreferrer');
-		};
+
+		this.refs.webEpPub.textContent = ep.web_console_public || '（未在 cloudflared 配置公网控制台域名）';
+		this.refs.webEpLan.textContent = ep.web_console_lan || 'http://192.168.5.3:3430';
+		this.refs.webEpTs.textContent = ep.web_console_tailscale || '（Tailscale 未就绪）';
+
+		this.refs.webKeyBadge.textContent = d.web_key_configured ? '已配置（默认隐藏）' : '未配置';
+		this.refs.webKeyBadge.className = d.web_key_configured ? 'label success' : 'label warning';
+		this.refs.webKeyUpdated.textContent = d.web_key_updated_at ? ('最近更新：' + d.web_key_updated_at) : '';
 
 		this.refs.gwPort.value = cfg.gateway_port || 3425;
 		this.refs.webPort.value = cfg.web_port || 3430;
@@ -105,6 +84,180 @@ return view.extend({
 		this.refs.updRunningBadge.style.display = d.update_running ? '' : 'none';
 
 		this.renderKeys(d.keys || []);
+	},
+
+	showWebKeyModal: function(title, notice, res) {
+		var wk = res.web_key || '';
+		var pubLogin = res.public_login_url || '';
+		var lanLogin = res.lan_login_url || '';
+		var tsLogin = res.tailscale_login_url || '';
+		var primaryOpen = pubLogin || lanLogin;
+
+		var rows = [
+			E('div', { 'class': 'alert-message warning' }, notice),
+			E('p', { 'style': 'margin:6px 0 4px' }, [ E('strong', {}, 'Web Key：') ]),
+			E('pre', { 'class': 'n1-log', 'style': 'user-select:all;max-height:4.5em;margin:0 0 8px' }, wk)
+		];
+
+		if (pubLogin) {
+			rows.push(E('p', { 'style': 'margin:6px 0 4px' }, [ E('strong', {}, '公网登录链接（推荐）：') ]));
+			rows.push(E('pre', { 'class': 'n1-log', 'style': 'user-select:all;max-height:4.5em;margin:0 0 8px' }, pubLogin));
+		}
+		if (lanLogin) {
+			rows.push(E('p', { 'style': 'margin:6px 0 4px' }, [ E('strong', {}, '内网登录链接：') ]));
+			rows.push(E('pre', { 'class': 'n1-log', 'style': 'user-select:all;max-height:4.5em;margin:0 0 8px' }, lanLogin));
+		}
+		if (tsLogin) {
+			rows.push(E('p', { 'style': 'margin:6px 0 4px' }, [ E('strong', {}, 'Tailscale 登录链接：') ]));
+			rows.push(E('pre', { 'class': 'n1-log', 'style': 'user-select:all;max-height:4.5em;margin:0 0 8px' }, tsLogin));
+		}
+
+		var btns = [
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button',
+				'click': function() { copyText(wk, '已复制 Web Key'); }
+			}, '复制新 Key')
+		];
+
+		if (pubLogin) {
+			btns.push(' ');
+			btns.push(E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-action',
+				'click': function() { copyText(pubLogin, '已复制公网登录链接'); }
+			}, '复制公网登录链接'));
+		}
+		if (lanLogin) {
+			btns.push(' ');
+			btns.push(E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button',
+				'click': function() { copyText(lanLogin, '已复制内网登录链接'); }
+			}, '复制内网登录链接'));
+		}
+		if (primaryOpen) {
+			btns.push(' ');
+			btns.push(E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-apply',
+				'click': function() { window.open(primaryOpen, '_blank', 'noopener,noreferrer'); }
+			}, '直接打开'));
+		}
+		btns.push(' ');
+		btns.push(E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, '关闭'));
+
+		rows.push(E('div', { 'class': 'right', 'style': 'margin-top:12px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px' }, btns));
+		ui.showModal(title, rows);
+	},
+
+	handleRotateWebKeyRandom: function(ev) {
+		var self = this;
+		n1api.confirm('一键随机更换 Web Key',
+			'将随机生成 32 位强十六进制新 Web Key，原子写入 .web-key（chmod 600）并平滑重启 Magpie。旧浏览器登录态将失效。确认更换？',
+			'确认更换', 'cbi-button-apply',
+			function() {
+				ev.target.disabled = true;
+				n1api.call('magpie-webkey-rotate').then(function(res) {
+					ev.target.disabled = false;
+					if (!res.ok) {
+						n1api.toast(res.message || '更换 Web Key 失败', 'danger');
+						return;
+					}
+					self.reloadData();
+					self.showWebKeyModal(
+						'Web Key 已随机更换并生效',
+						'新 Web Key 已原子落盘并重启生效（后端不记录日志）。请立即复制保存或直接打开登录。',
+						res
+					);
+				});
+			});
+	},
+
+	handleRotateWebKeyCustom: function(ev) {
+		var self = this;
+		var val = (this.refs.customWebKey.value || '').trim();
+		if (val.length < 16 || val.length > 128) {
+			n1api.toast('自定义 Web Key 长度须在 16 ~ 128 位之间', 'warning');
+			return;
+		}
+		if (!/^[A-Za-z0-9_-]{16,128}$/.test(val)) {
+			n1api.toast('自定义 Web Key 仅允许字母、数字、下划线(_)与短横线(-)', 'warning');
+			return;
+		}
+
+		n1api.confirm('应用自定义 Web Key',
+			'将原子写入自定义 Web Key（chmod 600）并平滑重启 Magpie。确认继续？',
+			'确认更换', 'cbi-button-apply',
+			function() {
+				ev.target.disabled = true;
+				n1api.callJson('magpie-webkey-rotate', { key: val }).then(function(res) {
+					ev.target.disabled = false;
+					if (!res.ok) {
+						n1api.toast(res.message || '更换 Web Key 失败', 'danger');
+						return;
+					}
+					self.refs.customWebKey.value = '';
+					self.refs.customWebKey.type = 'password';
+					self.reloadData();
+					self.showWebKeyModal(
+						'自定义 Web Key 已生效',
+						'新 Web Key 已原子写入并重启生效（后端不写日志）。可一键复制登录链接或直接打开控制台。',
+						res
+					);
+				});
+			});
+	},
+
+	handleRevealLoginLink: function(target, ev) {
+		var self = this;
+		ev.target.disabled = true;
+		n1api.call('magpie-webkey-reveal').then(function(res) {
+			ev.target.disabled = false;
+			if (!res.ok) {
+				n1api.toast(res.message || '读取 Web Key 失败', 'danger');
+				return;
+			}
+			var url = '';
+			var label = '';
+			if (target === 'public') {
+				url = res.public_login_url || '';
+				label = '公网登录链接';
+			}
+			else if (target === 'tailscale') {
+				url = res.tailscale_login_url || '';
+				label = 'Tailscale 登录链接';
+			}
+			else {
+				url = res.lan_login_url || '';
+				label = '内网登录链接';
+			}
+
+			if (!url) {
+				n1api.toast('当前未检测到可用的' + label + '，请在弹窗中查看其他入口', 'warning');
+				self.showWebKeyModal('当前控制台登录信息', '请妥善保管含 ?k= 的登录链接，切勿外泄。', res);
+				return;
+			}
+
+			copyText(url, '已复制当前' + label).then(function(ok) {
+				if (!ok || target === 'modal') {
+					self.showWebKeyModal('当前控制台登录信息', '请妥善保管含 ?k= 的登录链接，关闭后页面不再保留明文。', res);
+				}
+			});
+		});
+	},
+
+	handleOpenWithKey: function(ev) {
+		var self = this;
+		ev.target.disabled = true;
+		n1api.call('magpie-webkey-reveal').then(function(res) {
+			ev.target.disabled = false;
+			if (!res.ok) {
+				n1api.toast(res.message || '读取 Web Key 失败', 'danger');
+				return;
+			}
+			self.showWebKeyModal('当前控制台登录信息', '仅本次点击按需读取 .web-key，关闭弹窗后页面不再保留明文。', res);
+		});
 	},
 
 	renderKeys: function(keys) {
@@ -282,6 +435,13 @@ return view.extend({
 		this.data = initialData || {};
 		this.refs = {};
 
+		this.refs.runSw = n1api.runningSwitch('magpie', {
+			prefix: 'magpie',
+			initial: false,
+			onChanged: function() { self.reloadData(); }
+		});
+		this.refs.modAutoText = E('span', { 'class': 'n1-muted' }, '');
+
 		this.refs.svcBadge = E('span', { 'class': 'label' }, '—');
 		this.refs.svcMeta = E('div', { 'class': 'n1-mono', 'style': 'margin:6px 0' }, '');
 		this.refs.svcPorts = E('div', { 'class': 'n1-muted n1-mono' }, '');
@@ -292,7 +452,34 @@ return view.extend({
 		this.refs.epLan = E('code', { 'class': 'n1-mono' }, '—');
 		this.refs.epPub = E('code', { 'class': 'n1-mono' }, '—');
 		this.refs.epTs = E('code', { 'class': 'n1-mono' }, '—');
-		this.refs.webConsoleBtn = E('button', { 'class': 'btn cbi-button cbi-button-action' }, '打开 Magpie 原生控制台（3430）');
+
+		this.refs.webEpPub = E('code', { 'class': 'n1-mono' }, '—');
+		this.refs.webEpLan = E('code', { 'class': 'n1-mono' }, '—');
+		this.refs.webEpTs = E('code', { 'class': 'n1-mono' }, '—');
+		this.refs.webKeyBadge = E('span', { 'class': 'label' }, '—');
+		this.refs.webKeyUpdated = E('span', { 'class': 'n1-muted', 'style': 'margin-left:6px' }, '');
+		this.refs.customWebKey = E('input', {
+			'type': 'password',
+			'class': 'cbi-input-text',
+			'style': 'min-width:240px;flex:1',
+			'placeholder': '输入自定义 Web Key（≥16 位，仅字母/数字/_/-）',
+			'autocomplete': 'new-password',
+			'spellcheck': 'false'
+		});
+		var customToggleBtn = E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button',
+			'click': function() {
+				if (self.refs.customWebKey.type === 'password') {
+					self.refs.customWebKey.type = 'text';
+					customToggleBtn.textContent = '隐藏';
+				}
+				else {
+					self.refs.customWebKey.type = 'password';
+					customToggleBtn.textContent = '显示';
+				}
+			}
+		}, '显示');
 
 		this.refs.gwPort = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1024', 'max': '65535' });
 		this.refs.webPort = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1024', 'max': '65535' });
@@ -318,8 +505,7 @@ return view.extend({
 				E('span', {}, [ E('strong', {}, label + '：'), codeEl ]),
 				E('button', {
 					'type': 'button',
-					'class': 'btn cbi-button',
-					'style': 'padding:2px 8px;font-size:85%',
+					'class': 'btn cbi-button n1-btn-sm',
 					'click': function() { copyText(codeEl.textContent); }
 				}, '复制')
 			]);
@@ -327,7 +513,22 @@ return view.extend({
 
 		var node = E('div', { 'class': 'cbi-map' }, [
 			n1api.baseStyle(),
+			n1api.dashboardCss(),
 			E('h2', {}, 'Magpie 模型网关'),
+
+			E('div', { 'class': 'n1-mod-bar' }, [
+				E('div', { 'class': 'n1-mod-bar-item' }, [
+					this.refs.runSw.el,
+					this.refs.modAutoText
+				]),
+				E('div', { 'class': 'n1-mod-bar-item' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button n1-btn-sm',
+						'click': function() { self.reloadData(); }
+					}, '刷新状态')
+				])
+			]),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('div', { 'class': 'n1-grid-2' }, [
@@ -346,16 +547,62 @@ return view.extend({
 					]),
 					E('div', { 'class': 'n1-card' }, [
 						E('div', { 'class': 'n1-card-head' }, [
-							E('span', { 'class': 'n1-title' }, 'API 接入端点'),
-							E('button', { 'class': 'btn cbi-button', 'click': function() { self.reloadData(); } }, '刷新')
+							E('span', { 'class': 'n1-title' }, 'API 接入端点（3425）')
 						]),
 						endpointRow('内网 OpenAI 端点', this.refs.epLan),
 						endpointRow('公网接入端点', this.refs.epPub),
-						endpointRow('Tailscale 端点', this.refs.epTs),
-						E('div', { 'class': 'n1-actions' }, [
-							this.refs.webConsoleBtn,
-							E('span', { 'class': 'n1-muted' }, '（不附带 .web-key，请按需在原生页登录）')
-						])
+						endpointRow('Tailscale 端点', this.refs.epTs)
+					])
+				])
+			]),
+
+			E('div', { 'class': 'cbi-section' }, [
+				E('div', { 'class': 'n1-card-head' }, [
+					E('h3', { 'style': 'margin:0' }, 'Web 控制台入口与 Web Key 管理（3430）'),
+					E('div', { 'class': 'n1-badge-gap' }, [
+						this.refs.webKeyBadge,
+						this.refs.webKeyUpdated
+					])
+				]),
+				E('p', { 'class': 'n1-muted', 'style': 'margin:4px 0 8px' },
+					'常规刷新绝不传输 .web-key 明文；仅在点击下方「复制登录链接」或「更换 Web Key」时按需在 LuCI 管理员会话内签发，公网无 Key 访问一律返回 401。'),
+				E('div', { 'class': 'n1-card', 'style': 'margin-bottom:10px' }, [
+					endpointRow('公网控制台（Cloudflare）', this.refs.webEpPub),
+					endpointRow('内网控制台（LAN）', this.refs.webEpLan),
+					endpointRow('Tailscale 控制台', this.refs.webEpTs),
+					E('div', { 'class': 'n1-actions' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button cbi-button-action',
+							'click': function(ev) { self.handleRevealLoginLink('public', ev); }
+						}, '复制当前公网登录链接'),
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button',
+							'click': function(ev) { self.handleRevealLoginLink('lan', ev); }
+						}, '复制当前内网登录链接'),
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button',
+							'click': function(ev) { self.handleOpenWithKey(ev); }
+						}, '弹窗查看 / 一键打开'),
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button cbi-button-apply',
+							'click': function(ev) { self.handleRotateWebKeyRandom(ev); }
+						}, '一键随机更换 Web Key')
+					])
+				]),
+				E('div', { 'class': 'n1-form-row' }, [
+					E('label', {}, '自定义更换 Web Key'),
+					E('div', { 'class': 'n1-inline-row' }, [
+						this.refs.customWebKey,
+						customToggleBtn,
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button cbi-button-apply',
+							'click': function(ev) { self.handleRotateWebKeyCustom(ev); }
+						}, '自定义更换 Web Key')
 					])
 				])
 			]),

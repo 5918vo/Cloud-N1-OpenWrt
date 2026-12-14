@@ -29,6 +29,14 @@ service-action)
 	. "$MOD_DIR/overview.sh"
 	cmd_service_action "$@"
 	;;
+svc-start)
+	. "$MOD_DIR/overview.sh"
+	cmd_service_action "${1:-}" "start"
+	;;
+svc-stop)
+	. "$MOD_DIR/overview.sh"
+	cmd_service_action "${1:-}" "stop"
+	;;
 restart)
 	. "$MOD_DIR/overview.sh"
 	cmd_service_action "${1:-}" "restart"
@@ -134,6 +142,14 @@ magpie-update)
 magpie-rollback)
 	. "$MOD_DIR/magpie.sh"
 	cmd_magpie_rollback "$@"
+	;;
+magpie-webkey-rotate)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_webkey_rotate "$@"
+	;;
+magpie-webkey-reveal)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_webkey_reveal "$@"
 	;;
 
 # ===== Tab 5: 内网穿透与远程组网 (cloudflared & tailscale) =====

@@ -115,6 +115,19 @@ mosdns_extract_config() {
 }
 
 cmd_dns_info() {
+	_pid="$(pid_of mosdns)"
+	_rss="$(rss_of_pid "$_pid")"
+	_en="$(svc_enabled mosdns)"
+	if [ -n "$_pid" ]; then
+		_run=true
+		_ports="$(ports_to_json_array "$(ports_of_pid "$_pid")")"
+		_pid_json="$_pid"
+	else
+		_run=false
+		_ports="[]"
+		_pid_json="null"
+	fi
+
 	_metrics="$(mosdns_parse_metrics)"
 	_rfiles="$(mosdns_rule_files_json)"
 	_cfg="$(mosdns_extract_config)"
@@ -129,6 +142,11 @@ cmd_dns_info() {
 	[ -r "$MOSDNS_CONF" ] && _raw="$(cat "$MOSDNS_CONF" 2>/dev/null)"
 
 	jq -cn \
+		--argjson running "$_run" \
+		--argjson enabled "$_en" \
+		--argjson pid "$_pid_json" \
+		--argjson rss "${_rss:-0}" \
+		--argjson ports "$_ports" \
 		--argjson metrics "$_metrics" \
 		--argjson rule_files "$_rfiles" \
 		--argjson config "$_cfg" \
@@ -138,6 +156,13 @@ cmd_dns_info() {
 		--arg raw_yaml "$_raw" \
 		'{
 			ok: true,
+			service: {
+				running: $running,
+				enabled: $enabled,
+				pid: $pid,
+				rss_kb: $rss,
+				ports: $ports
+			},
 			metrics: $metrics,
 			rule_files: $rule_files,
 			config: $config,

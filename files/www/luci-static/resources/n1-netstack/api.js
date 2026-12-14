@@ -51,6 +51,153 @@ return baseclass.extend({
 		return this.call(cmd, [ JSON.stringify(payload || {}) ]);
 	},
 
+	SVC_META: {
+		mosdns: {
+			title: 'mosdns',
+			subtitle: 'DNS 分流与双缓存',
+			stopWarn: '停止 mosdns 将导致全屋局域网设备的 DNS 解析中断！确认立即停止？'
+		},
+		mihomo: {
+			title: 'mihomo',
+			subtitle: '代理内核与策略组',
+			stopWarn: '停止 mihomo 将中断 7890 代理与 7893 透明转发境外流量。确认立即停止？'
+		},
+		'n1-tproxy': {
+			title: 'n1-tproxy',
+			subtitle: 'nftables 透明转发',
+			stopWarn: '停止 n1-tproxy 将卸载 nftables 透明代理规则，局域网设备境外流量将不再透明转发。确认立即停止？'
+		},
+		magpie: {
+			title: 'magpie',
+			subtitle: '本机 AI 模型网关',
+			stopWarn: '停止 magpie 将中断 3425 模型网关 API 与 3430 Web 控制台（含公网入口）。确认立即停止？'
+		},
+		cloudflared: {
+			title: 'cloudflared',
+			subtitle: 'Cloudflare 隧道',
+			stopWarn: '停止 cloudflared 将断开公网域名穿透（magpie-api / magpie.5918vo.cloud）。确认立即停止？'
+		},
+		tailscale: {
+			title: 'tailscale',
+			subtitle: 'Tailscale 远程组网',
+			stopWarn: '停止 tailscale 将断开本机 Tailscale 组网连接（100.x 内网访问中断）。确认立即停止？'
+		}
+	},
+
+	dashboardCss: function() {
+		var href = (typeof L !== 'undefined' && typeof L.resource === 'function')
+			? L.resource('n1-netstack/dashboard.css')
+			: '/luci-static/resources/n1-netstack/dashboard.css';
+		return E('link', { 'rel': 'stylesheet', 'href': href });
+	},
+
+	copyText: function(text, okMsg) {
+		var self = this;
+		if (!text) return Promise.resolve(false);
+		var msg = okMsg || '已复制到剪贴板';
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			return navigator.clipboard.writeText(text).then(function() {
+				self.toast(msg, 'info');
+				return true;
+			}).catch(function() {
+				return self._fallbackCopy(text, msg);
+			});
+		}
+		return Promise.resolve(this._fallbackCopy(text, msg));
+	},
+
+	_fallbackCopy: function(text, msg) {
+		try {
+			var ta = document.createElement('textarea');
+			ta.value = text;
+			ta.style.position = 'fixed';
+			ta.style.opacity = '0';
+			document.body.appendChild(ta);
+			ta.focus();
+			ta.select();
+			var ok = document.execCommand('copy');
+			document.body.removeChild(ta);
+			if (ok) {
+				this.toast(msg || '已复制到剪贴板', 'info');
+				return true;
+			}
+		}
+		catch (e) {}
+		this.toast('浏览器限制无法自动复制，请在弹窗中手动复制', 'warning');
+		return false;
+	},
+
+	/*
+	 * 统一「运行中」勾选开关组件（与「开机自启」清晰区分）：
+	 *   - 取消勾选 → 弹出服务级影响提示确认 → 调用 svc-stop → 刷新
+	 *   - 勾选     → 调用 svc-start → 刷新
+	 */
+	runningSwitch: function(svcId, opts) {
+		var self = this;
+		opts = opts || {};
+		var meta = this.SVC_META[svcId] || { title: svcId, stopWarn: '确认立即停止 ' + svcId + '？' };
+		var chk = E('input', { 'type': 'checkbox' });
+		var txt = E('span', {}, opts.label || '运行中');
+		var wrap = E('label', { 'class': 'n1-run-toggle is-off', 'title': '切换服务运行状态（立即启动/停止）' }, [ chk, txt ]);
+
+		var setRunning = function(running) {
+			chk.checked = !!running;
+			wrap.className = 'n1-run-toggle ' + (running ? 'is-on' : 'is-off');
+			txt.textContent = (opts.prefix ? (opts.prefix + ' ') : '') + (running ? '运行中' : '已停止');
+		};
+
+		chk.addEventListener('change', function() {
+			var wantStart = !!chk.checked;
+			if (wantStart) {
+				chk.disabled = true;
+				self.call('svc-start', [ svcId ]).then(function(res) {
+					chk.disabled = false;
+					if (!res.ok) {
+						setRunning(false);
+						self.toast(meta.title + ' 启动失败：' + (res.message || '未知错误'), 'danger');
+					}
+					else {
+						setRunning(true);
+						self.toast(meta.title + ' 已启动', 'info');
+					}
+					if (typeof opts.onChanged === 'function')
+						window.setTimeout(opts.onChanged, 1200);
+				});
+			}
+			else {
+				// 先保持勾选视觉，确认后再真正停止
+				setRunning(true);
+				self.confirm('停止 ' + meta.title,
+					meta.stopWarn,
+					'确认停止', 'cbi-button-reset',
+					function() {
+						chk.disabled = true;
+						self.call('svc-stop', [ svcId ]).then(function(res) {
+							chk.disabled = false;
+							if (!res.ok) {
+								setRunning(true);
+								self.toast(meta.title + ' 停止失败：' + (res.message || '未知错误'), 'danger');
+							}
+							else {
+								setRunning(false);
+								self.toast(meta.title + ' 已停止', 'warning');
+							}
+							if (typeof opts.onChanged === 'function')
+								window.setTimeout(opts.onChanged, 1200);
+						});
+					});
+			}
+		});
+
+		setRunning(!!opts.initial);
+
+		return {
+			el: wrap,
+			checkbox: chk,
+			setRunning: setRunning
+		};
+	},
+
 	toast: function(msg, type) {
 		var level = type || 'info';
 		ui.addNotification(null, E('p', {}, String(msg || '')), level);
