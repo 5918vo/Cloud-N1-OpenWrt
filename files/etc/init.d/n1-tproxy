@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+
+START=96
+STOP=04
+
+SCRIPT="/mnt/mmcblk2p4/net-stack/tproxy/setup-tproxy.sh"
+
+start() {
+    [ -x "$SCRIPT" ] || return 1
+    "$SCRIPT" start
+}
+
+stop() {
+    [ -x "$SCRIPT" ] || return 0
+    "$SCRIPT" stop
+}
+
+restart() {
+    [ -x "$SCRIPT" ] || return 1
+    "$SCRIPT" restart
+}

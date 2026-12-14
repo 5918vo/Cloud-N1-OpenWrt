@@ -1,0 +1,14 @@
+# 国内域名种子表（占位）。
+# update-rules-and-sub.sh --rules-only 会下载 easymosdns china_domain_list.txt 全量替换。
+baidu.com
+qq.com
+taobao.com
+tmall.com
+jd.com
+bilibili.com
+hdslb.com
+bilivideo.com
+alipay.com
+weixin.qq.com
+163.com
+126.net

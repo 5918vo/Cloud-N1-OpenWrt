@@ -1,0 +1,14 @@
+# 黑名单：B站 PCDN/MCDN/LCDN 精准拦截（放行所有正常 bilivideo.com / bilibili.com / hdslb.com / biliapi / aisee.tv）
+# 裸域名 = mosdns domain_set 后缀匹配，含子域名
+edge.mountaintoys.cn
+huatongcloud.com
+mcdn.bilivideo.cn
+mcdn.bilivideo.com
+nexitech.cn
+nexusedgeio.com
+pcdn.bilivideo.cn
+pcdn.bilivideo.com
+solseed.cn
+szbdyd.com
+upos-sz-302ppio.bilivideo.com
+yirujs.com

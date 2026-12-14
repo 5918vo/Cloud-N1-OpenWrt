@@ -1,0 +1,13 @@
+{
+	"admin/services/n1-netstack": {
+		"title": "N1 旁路由",
+		"order": 80,
+		"action": {
+			"type": "view",
+			"path": "n1-netstack/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-n1-netstack" ]
+		}
+	}
+}

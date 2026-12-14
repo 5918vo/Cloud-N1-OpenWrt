@@ -1,5 +1,10 @@
 name: Cloud N1 OpenWrt
 
+# 创建 Release 需要写权限；仓库默认 token 是只读，缺这段会报
+# Error 403: Resource not accessible by integration
+permissions:
+  contents: write
+
 on:
   push:
     branches:
@@ -14,8 +19,8 @@ on:
     - cron: 0 8 * * 0
 
 env:
-  REPO_URL: https://github.com/coolsnowwolf/lede
-  REPO_BRANCH: master
+  REPO_URL: https://github.com/openwrt/openwrt
+  REPO_BRANCH: openwrt-25.12
   SCRIPT_SH: script.sh
   CONFIG_SH: config.sh
   UPLOAD_FIRMWARE: true
@@ -112,7 +117,7 @@ jobs:
         useVersionInfo=$(git show -s --date=short --format="date: %cd<br/>commit: %s<br/>commit hash: %H")
         echo "useVersionInfo=$useVersionInfo" >> $GITHUB_ENV
         echo "DATE=$(date "+%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
-        echo "tag_name=$(date +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> $GITHUB_ENV
+        echo "tag_name=25.12-$(date +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> $GITHUB_ENV
 
     - name: Update feeds
       run: |
@@ -122,26 +127,11 @@ jobs:
         chmod +x $SCRIPT_SH
         ./$SCRIPT_SH
         cd openwrt
-        if ! grep -qE '^src-git[[:space:]]+helloworld([[:space:]]|$)' feeds.conf.default; then
-          echo "src-git helloworld https://github.com/fw876/helloworld.git" >> "feeds.conf.default"
-        fi
         for attempt in 1 2 3; do
           ./scripts/feeds update -a && break
           [[ "$attempt" -eq 3 ]] && exit 1
           sleep 10
         done
-        luci_config="feeds/luci/modules/luci-base/root/etc/config/luci"
-        if [[ -f "$luci_config" ]]; then
-          sed -i 's/bootstrap/opentomcat/g' "$luci_config"
-        else
-          echo "LuCI config is unavailable; skipping default theme adjustment"
-        fi
-        xfsprogs_makefile="feeds/packages/utils/xfsprogs/Makefile"
-        if [[ -f "$xfsprogs_makefile" ]]; then
-          sed -i 's/TARGET_CFLAGS += -DHAVE_MAP_SYNC/TARGET_CFLAGS += -DHAVE_MAP_SYNC -D_LARGEFILE64_SOURCE/' "$xfsprogs_makefile"
-        else
-          echo "xfsprogs feed is unavailable; skipping legacy compiler flag adjustment"
-        fi
 
     - name: Install feeds
       run: |
@@ -156,34 +146,31 @@ jobs:
     - name: Download package
       run: |
         cd openwrt
+        # feeds 安装后再扫描一次包元数据：脚本在 feeds install 之前克隆的本地包
+        # （如 luci-app-amlogic）在旧 tmp/ 里会带着未解析依赖被标记为不存在
+        rm -r tmp 2>/dev/null || true
         make defconfig
         if ! grep -Fxq 'CONFIG_TARGET_armsr_armv8_DEVICE_generic=y' .config; then
           echo "::error::Expected armsr/armv8 generic target after defconfig"
           exit 1
         fi
-        for package in luci-app-adguardhome luci-app-amlogic luci-theme-opentomcat; do
+        if ! grep -Fxq 'CONFIG_LUCI_LANG_zh_Hans=y' .config; then
+          echo "::error::LuCI Simplified Chinese language (LUCI_LANG_zh_Hans) was dropped by defconfig"
+          exit 1
+        fi
+        echo "luci-base symbols: $(grep -c 'config PACKAGE_luci-base$' tmp/.config-package.in || true)"
+        grep -n 'luci-app-amlogic' tmp/.config-package.in | head -5 || true
+        for package in luci-app-amlogic luci-i18n-base-zh-cn nftables-json ip-full tailscale cloudflared; do
+          if ! grep -q "config PACKAGE_${package}" tmp/.config-package.in; then
+            echo "::error::Unknown package symbol after defconfig: $package"
+            exit 1
+          fi
           if ! grep -Fxq "CONFIG_PACKAGE_${package}=y" .config; then
             echo "::error::Required package missing after defconfig: $package"
+            grep -n "PACKAGE_${package}" tmp/.config-package.in | head -10 || true
             exit 1
           fi
         done
-        # GitHub serves the same release snapshot as git.kernel.org for 1.8.10.
-        erofs_recipe=tools/erofs-utils/Makefile
-        if grep -Fxq 'PKG_VERSION:=1.8.10' "$erofs_recipe"; then
-          archive=erofs-utils-1.8.10.tar.gz
-          expected=$(sed -n 's/^PKG_HASH:=//p' "$erofs_recipe")
-          mkdir -p dl
-          if curl -fsSL --retry 3 --retry-all-errors --max-time 60 \
-              https://codeload.github.com/erofs/erofs-utils/tar.gz/refs/tags/v1.8.10 \
-              -o "dl/$archive.tmp" && \
-              echo "$expected  dl/$archive.tmp" | sha256sum --check --status; then
-            mv "dl/$archive.tmp" "dl/$archive"
-          else
-            rm -f "dl/$archive.tmp"
-            echo "::warning::GitHub snapshot unavailable or hash mismatch; using LEDE mirrors"
-          fi
-        fi
-        make tools/erofs-utils/download V=s
         make download -j8
         find dl -size -1024c -exec rm -f {} \;
 
@@ -260,11 +247,13 @@ jobs:
       if: success() && steps.organize.outputs.status == 'success'
       uses: ncipollo/release-action@v1
       with:
-        name: ${{ env.DATE }} ❤️ | N1-OpenWrt 自动编译打包
+        name: ${{ env.DATE }} ❤️ | N1-OpenWrt 25.12 自动编译打包
         artifactErrorsFailBuild: true
         tag: ${{ env.tag_name }}
         commit: ${{ github.sha }}
         token: ${{ secrets.actions_release || github.token }}
+        # main 出正式 Latest Release（luci-app-amlogic 在线更新只认正式版）；分支跑仍为 prerelease
+        prerelease: ${{ github.ref != 'refs/heads/main' }}
         body: |
           编译使用版本:
           ${{ env.useVersionInfo }}
@@ -272,11 +261,11 @@ jobs:
           刷机固件简介：
             打包日期：${{ env.PACKAGED_OUTPUTDATE }}
             内核版本：${{ env.KERNEL_VERSION }}
-            默认IP：${{ env.DEFAULT_IP }} 默认用户名密码： root/password
+            默认IP：${{ env.DEFAULT_IP }}（首次登录请立即设置 root 密码）
         artifacts: "${{ env.RELEASE_DIR }}/*"
 
     - name: Remove old Releases
-      if: success() && steps.release.outcome == 'success'
+      if: success() && steps.release.outcome == 'success' && github.ref == 'refs/heads/main'
       uses: dev-drprasad/delete-older-releases@v0.3.4
       with:
         keep_latest: 5

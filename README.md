@@ -1,6 +1,9 @@
 # 斐讯 N1 OpenWrt 固件
 
-本项目使用 GitHub Actions 编译 Lean 的 OpenWrt 源码，并打包成适用于斐讯 N1（S905D）的刷机镜像。
+本项目使用 GitHub Actions 编译 OpenWrt 源码，并打包成适用于斐讯 N1（S905D）的刷机镜像。
+
+- `main` 分支：Lean LEDE 源码（`coolsnowwolf/lede`）。
+- `openwrt-25.12` 分支：官方 [openwrt/openwrt](https://github.com/openwrt/openwrt) `openwrt-25.12` 源码，用于 25.12 测试构建。
 
 **[下载最新固件](https://github.com/huangqian8/Cloud-N1-OpenWrt/releases/latest)** · [查看构建记录](https://github.com/huangqian8/Cloud-N1-OpenWrt/actions/workflows/cloud-n1-openwrt.yaml)
 
@@ -8,7 +11,7 @@
 
 - **定时编译**　每周日北京时间 16:00 触发。
 - **推送编译**　向 `main` 推送对 `script.sh`、`config.sh`、`.github/workflows/cloud-n1-openwrt.yaml` 或 `files/` 下文件的修改时触发。
-- **手动编译**　在 Actions 页面选择 **Cloud N1 OpenWrt**，点击 **Run workflow**。
+- **手动编译**　在 Actions 页面选择 **Cloud N1 OpenWrt**，点击 **Run workflow**（`openwrt-25.12` 分支需选择该分支后手动触发）。
 
 ## 构建记录保留规则
 
@@ -19,13 +22,24 @@
 编译目标为 ARM SystemReady（`armsr`），子目标为 64 位 `armv8`。完整编译选项见 [config.sh](config.sh)。
 
 <details>
-<summary>额外启用的插件和主题</summary>
+<summary>额外启用的插件</summary>
 
+- `luci` + `luci-i18n-base-zh-cn`（25.12 为 JS 版 LuCI，默认 bootstrap 主题）
+- `luci-app-amlogic`（在线更新/固件升级，ophub main 分支 JS 版）
+- `tailscale`
+
+</details>
+
+<details>
+<summary>已禁用的重型组件</summary>
+
+- `docker` / `dockerd` / `containerd` / `runc` / `tini`
 - `luci-app-docker`
 - `luci-app-dockerman`
-- `luci-theme-opentomcat`
 - `luci-app-adguardhome`
-- `luci-app-amlogic`
+- `luci-app-vsftpd` / `vsftpd-alt`
+- `ttyd`
+- `aliyundrive-webdav`
 
 </details>
 
@@ -70,6 +84,77 @@
 - `luci-app-vsftpd`
 
 </details>
+
+## 旁路由与在线更新（net-stack）
+
+固件内置一套「黄金混合模式」旁路由默认值，编译即以 `files/` 覆盖到镜像：
+
+- **网络**：LAN 静态 `192.168.5.3/24`，网关/DNS `192.168.5.1`；关闭 DHCPv4/DHCPv6/RA、
+  dnsmasq 不占 53 端口，`lan` 区 `masq=1`，关闭 flow offloading。
+- **在线更新**：`luci-app-amlogic` 预置固件源为本仓库（`5918vo/Cloud-N1-OpenWrt`，
+  `*.img.gz`，内核取 `ophub/kernel`），可在 LuCI 里直接检查/更新。
+- **DNS/代理栈**：`/usr/share/n1-netstack/` 提供 mosdns（三段式分流 + 国内/境外 DoH）、
+  mihomo（mixed-port 7890 / tproxy 7893）、n1-tproxy（`table ip n1_tproxy`）与每周自动
+  更新脚本模板。首次开机由 `/etc/init.d/n1-netstack` 幂等安装到持久化分区
+  `/mnt/mmcblk2p4/net-stack/`，详见 [files/usr/share/n1-netstack/README.md](files/usr/share/n1-netstack/README.md)。
+- **所需内核/软件包**：`kmod-nft-tproxy`、`kmod-nft-socket`、`ip-full`、`nftables-json`、
+  `curl`、`ca-bundle`、`ca-certificates`、`tailscale`、`kmod-tun`。
+- **探活自愈**：`scripts/watchdog.sh` 每 2 分钟探活 mosdns/mihomo/n1-tproxy，连续两次
+  失败才重启、10 分钟内最多重启 2 次，状态只写 `/tmp`；`update-rules-and-sub.sh` 运行期间
+  自动避让。
+- **管理页**：固件内置「服务 → N1 旁路由」（`luci-app-n1-netstack`，纯 JS、零常驻内存）：
+  服务状态/PID/内存、单服务重启、一键更新规则与订阅、脱敏日志查看。后端
+  `/usr/libexec/n1-netstack-ctl` 仅接受白名单子命令，rpcd ACL 只授权执行该脚本。
+- **凭据不入库**：订阅 URL、`9095` API 密钥、Tailscale/SSH/Wi-Fi 凭据都不进仓库；
+  `header.yaml` 仅保留 `__API_SECRET__` 占位，设备首次开机时生成随机密钥。
+- **立即可用**：放好 aarch64 的 `mihomo`/`mosdns` 二进制（或用
+  `/usr/share/n1-netstack/install-binaries.sh` 下载），写入 `mihomo/.sub-url` 后执行
+  `update-rules-and-sub.sh --all`。
+
+## 模型网关 magpie（可选）
+
+固件内置 `/etc/init.d/magpie` 启动脚本，用于在 N1 上跑官方 [yetone/magpie-releases](https://github.com/yetone/magpie-releases) 的静态 `magpie-cli-linux-arm64`（musl 可直接运行，无需 Docker）。二进制较大（约 92 MB），**不随固件打包**，首次手动安装：
+
+```sh
+mkdir -p /mnt/mmcblk2p4/model-gateway/bin
+# 在能访问 GitHub 的机器上下载后拷入，或：
+wget -O /mnt/mmcblk2p4/model-gateway/bin/magpie \
+  https://github.com/yetone/magpie-releases/releases/latest/download/magpie-cli-linux-arm64
+chmod +x /mnt/mmcblk2p4/model-gateway/bin/magpie
+/etc/init.d/magpie enable && /etc/init.d/magpie start
+```
+
+- 网关监听 `0.0.0.0:3425`（`MAGPIE_ADDR`），控制台 `http://<设备 IP>:3430`；不带 key 调 `/v1/models` 返回 `401`。
+- 密钥都在持久化分区、权限 `600`：`.web-key`（控制台登录，首次启动自动生成 32 位十六进制）、`.gateway-key`（客户端调用；用 `magpie gateway-key add <名字>` 生成后自行保存）。
+- 日志在 `/tmp/magpie.log`（启动横幅里的 `?k=` 链接会在 25 秒后擦除，避免密钥进日志）。
+- 二进制缺失时服务优雅跳过，不报错。防火墙沿用 `lan` 与 `tailscale0` 放行、`wan` 拒绝。
+- ⚠️ 映射到公网必须加 Cloudflare Access 或等效强鉴权，否则等于把管理台暴露出去。
+
+## Cloudflare Tunnel（cloudflared）
+
+25.12 固件内置 `cloudflared`（packages feed 的 `net/cloudflared`）；24.10 现网设备可直接 `opkg install cloudflared`。启动脚本 `/etc/init.d/cloudflared` 从持久化分区读 Token，**Token 不进固件、不进仓库**：
+
+```sh
+mkdir -p /mnt/mmcblk2p4/net-stack/cloudflared
+printf '%s' '<Tunnel Token>' > /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+chmod 600 /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+/etc/init.d/cloudflared enable && /etc/init.d/cloudflared restart
+```
+
+- Token 以 `TUNNEL_TOKEN` 环境变量传入，不出现在 `ps` 命令行；Token 缺失或为空时服务安静退出，不报错也不反复重启。
+- 日志在 `/tmp/cloudflared.log`；连上 Tunnel 后可用 `logread -e cloudflared` 或该日志确认。
+- ⚠️ 把内网服务映射到公网时务必加 Cloudflare Access 或等效强鉴权，否则等于直接暴露。
+- ⚠️ 升级 `cloudflared` 包会覆盖 `/etc/init.d/cloudflared`，升级后需要把本仓库模板放回（或改回用 `/etc/config/cloudflared` 的 token 选项）。
+
+## 25.12 测试分支（`openwrt-25.12`）
+
+从 `main` 拉出，仅用于验证 OpenWrt 25.12 线，不影响 `main` 与正式 Release：
+
+- 源码切到官方 `openwrt/openwrt` 的 `openwrt-25.12` 分支，feeds 使用官方 `openwrt-25.12` 分支
+- 25.12 同时支持 opkg（默认）与 apk（`CONFIG_USE_APK=y`）；当前保留 opkg 以兼容 `luci-app-amlogic` 与 flippy 打包流程
+- 内置的旁路由/在线更新默认值与 `main` 分支一致（同一套 `files/`）
+- Release tag 前缀 `25.12-`，`prerelease: true`，且本分支不执行 `Remove old Releases`（避免误删 `main` 的正式 Release）
+- 首次登录请立即设置 root 密码
 
 ## 界面预览
 

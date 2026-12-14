@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# 把固件内置的旁路由模板安装到持久化分区 /mnt/mmcblk2p4/net-stack，
+# 并在 mihomo / mosdns 二进制存在时启用对应服务。
+# START 晚于 mihomo(90)/mosdns(95)/n1-tproxy(96)，正常启动时服务已由各自 init 拉起，
+# 只有首次安装（rc.d 链接尚不存在）时才在这里补启动一次。
+
+START=99
+STOP=01
+
+start() {
+    [ -x /usr/share/n1-netstack/setup.sh ] || return 0
+    /usr/share/n1-netstack/setup.sh boot
+}
+
+stop() {
+    :
+}

@@ -1,0 +1,47 @@
+#!/bin/sh /etc/rc.common
+# Cloudflare Tunnel（cloudflared）
+#
+# Tunnel Token 在持久化分区，不写进固件；以 TUNNEL_TOKEN 环境变量传给进程
+# （不会出现在 ps 的命令行里）。日志写 /tmp，减少 eMMC 写入。
+#
+# 首次启用：
+#   printf '%s' '<你的 Tunnel Token>' > /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+#   chmod 600 /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+#   /etc/init.d/cloudflared enable && /etc/init.d/cloudflared restart
+#
+# Token 缺失或为空时服务安静退出（不报错、不重启），补上后 restart 即可。
+
+USE_PROCD=1
+START=99
+STOP=10
+
+TOKEN_FILE=/mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+LOG=/tmp/cloudflared.log
+PROG=/usr/bin/cloudflared
+
+start_service() {
+	if [ ! -s "$TOKEN_FILE" ]; then
+		logger -t cloudflared "no token at $TOKEN_FILE, service skipped"
+		return 0
+	fi
+	[ -x "$PROG" ] || {
+		logger -t cloudflared "$PROG missing, service skipped"
+		return 0
+	}
+	token="$(tr -d ' \t\r\n' < "$TOKEN_FILE")"
+	[ -n "$token" ] || {
+		logger -t cloudflared "empty token, service skipped"
+		return 0
+	}
+	: > "$LOG"
+	chmod 600 "$LOG"
+	procd_open_instance
+	procd_set_param command /bin/sh -c "exec $PROG tunnel --no-autoupdate run >>$LOG 2>&1"
+	procd_set_param env TUNNEL_TOKEN="$token"
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_interface_trigger "interface.*.up" "wan" /etc/init.d/cloudflared restart
+}
