@@ -1,6 +1,6 @@
 {
 	"luci-app-n1-netstack": {
-		"description": "N1 旁路由管理：仅允许执行 n1-netstack-ctl 白名单子命令",
+		"description": "N1 旁路由控制中心：最小权限，仅放行 /usr/libexec/n1-netstack-ctl 白名单子命令",
 		"read": {
 			"file": {
 				"/usr/libexec/n1-netstack-ctl": [ "exec" ]

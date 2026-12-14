@@ -3,11 +3,58 @@
 		"title": "N1 旁路由",
 		"order": 80,
 		"action": {
-			"type": "view",
-			"path": "n1-netstack/overview"
+			"type": "firstchild"
 		},
 		"depends": {
 			"acl": [ "luci-app-n1-netstack" ]
+		}
+	},
+	"admin/services/n1-netstack/overview": {
+		"title": "总览与自启",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "n1-netstack/overview"
+		}
+	},
+	"admin/services/n1-netstack/dns": {
+		"title": "DNS 与分流",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "n1-netstack/dns"
+		}
+	},
+	"admin/services/n1-netstack/proxy": {
+		"title": "代理与透明转发",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "n1-netstack/proxy"
+		}
+	},
+	"admin/services/n1-netstack/magpie": {
+		"title": "Magpie 网关",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "n1-netstack/magpie"
+		}
+	},
+	"admin/services/n1-netstack/tunnel": {
+		"title": "隧道与组网",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "n1-netstack/tunnel"
+		}
+	},
+	"admin/services/n1-netstack/ops": {
+		"title": "运维与日志",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "n1-netstack/ops"
 		}
 	}
 }

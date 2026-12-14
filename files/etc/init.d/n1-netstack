@@ -8,17 +8,20 @@ START=99
 STOP=01
 
 start() {
-    # 兜底补齐执行位：早期打包把 files/ 里的脚本装成了 0644，
-    # 会导致 LuCI「N1 旁路由」页 fs.exec 拿不到 stdout（全显示离线/暂无日志）。
+    # 兜底补齐执行位：防止打包把 files/ 里的脚本装成 0644，
+    # 导致 LuCI「N1 旁路由」页 fs.exec 拿不到 stdout 或子模块不可执行。
     for f in /usr/libexec/n1-netstack-ctl \
+             /usr/libexec/n1-netstack/*.sh \
              /usr/share/n1-netstack/setup.sh \
              /usr/share/n1-netstack/scripts/watchdog.sh; do
         [ -f "$f" ] && chmod 755 "$f" 2>/dev/null
     done
     # /etc/crontabs/root 若被打包成非 root 属主，busybox crond 会整份忽略（watchdog/更新任务静默不跑）
     if [ -f /etc/crontabs/root ]; then
-        if [ "$(stat -c %U /etc/crontabs/root 2>/dev/null)" != root ]; then
+        owner="$(ls -ld /etc/crontabs/root 2>/dev/null | awk '{print $3}')"
+        if [ "$owner" != "root" ]; then
             chown root:root /etc/crontabs/root
+            chmod 600 /etc/crontabs/root 2>/dev/null
             /etc/init.d/cron reload >/dev/null 2>&1
         fi
     fi

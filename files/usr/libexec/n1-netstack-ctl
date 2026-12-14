@@ -1,165 +1,167 @@
 #!/bin/sh
-# n1-netstack-ctl — N1 旁路由管理页后端（LuCI 通过 rpcd file exec 调用）
+# n1-netstack-ctl — N1 旁路由 6 Tab 控制中心后端入口（LuCI 通过 rpcd file exec 调用）
 #
 # 安全设计:
-#   * 严格子命令白名单: status | restart <svc> | update | logs <kind>
-#   * 不接受任意参数拼接，未知子命令一律 exit 2
-#   * 永不读取/输出任何 secret、订阅 URL、密码、Tailscale 私钥
-#   * status/logs 全部只读，不触碰 /etc/config 与任何密钥文件
-#
-# 用法:
-#   n1-netstack-ctl status
-#   n1-netstack-ctl restart mosdns|mihomo|n1-tproxy
-#   n1-netstack-ctl update
-#   n1-netstack-ctl logs mosdns|watchdog|update
+#   * 严格子命令白名单路由，拒绝一切未注册子命令（exit 2）
+#   * 所有密钥（.api-secret / .sub-url / .web-key / .gateway-key / .tunnel-token / credentials）
+#     仅在本机后端模块内部读取，绝不回显给前端，所有日志与错误输出统一脱敏
+#   * 大体量 JSON/YAML 配置通过 argv（execve 直传无 shell 转义）、stdin（--stdin/-）
+#     或白名单临时文件（--file /tmp/n1-payload-*）安全传递
+#   * 二期扩展约定：Tab 4（magpie）与 Tab 5（tunnel）可分别新增
+#     /usr/libexec/n1-netstack/magpie.sh 与 tunnel.sh 并在下方白名单挂载 magpie-* / tunnel-*
 
 set -u
 
-RULES_DIR=/mnt/mmcblk2p4/net-stack/mosdns/rules
-WATCH_STATE=/tmp/n1-watchdog-state/last.json
-UPDATE_LOG=/tmp/n1-update.log
-MANUAL_LOG=/tmp/n1-update-manual.log
-MANUAL_LOCK=/tmp/n1-update-manual.lock
-UPDATE_SCRIPT=/mnt/mmcblk2p4/net-stack/scripts/update-rules-and-sub.sh
-MOSDNS_LOG=/tmp/mosdns.log
-WATCH_LOG=/tmp/n1-watchdog.log
+MOD_DIR=/usr/libexec/n1-netstack
+# shellcheck source=/usr/libexec/n1-netstack/common.sh
+. "$MOD_DIR/common.sh"
 
-jstr() {
-	# JSON 字符串转义（去掉控制字符）
-	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'
-}
+cmd="${1:-}"
+[ -n "$cmd" ] && shift || true
 
-pid_of() {
-	pidof "$1" 2>/dev/null | awk '{print $1}'
-}
-
-rss_of_pid() {
-	[ -n "$1" ] && [ -r "/proc/$1/status" ] || { echo 0; return; }
-	awk '/^VmRSS:/ {print $2}' "/proc/$1/status" 2>/dev/null || echo 0
-}
-
-nft_table_exists() {
-	nft list table "$1" "$2" >/dev/null 2>&1
-}
-
-svc_json() {
-	# $1 = 服务名；输出 {"running":bool,"pid":n|null,"rss_kb":n,"detail":"..."}
-	svc=$1
-	pid=$(pid_of "$svc")
-	rss=$(rss_of_pid "$pid")
-	if [ -n "$pid" ]; then
-		printf '"%s":{"running":true,"pid":%s,"rss_kb":%s}' "$svc" "$pid" "${rss:-0}"
-		return
-	fi
-	printf '"%s":{"running":false,"pid":null,"rss_kb":0}' "$svc"
-}
-
-run_tmo() {
-	_t=$1; shift
-	if command -v timeout >/dev/null 2>&1; then timeout "$_t" "$@"; else "$@"; fi
-}
-
-ts_state() {
-	if command -v tailscale >/dev/null 2>&1; then
-		tmp=$(mktemp /tmp/n1-ts.XXXXXX 2>/dev/null) || tmp=
-		if [ -n "$tmp" ]; then
-			run_tmo 5 tailscale status --json >"$tmp" 2>/dev/null
-			s=$(jsonfilter -i "$tmp" -e '@.BackendState' 2>/dev/null)
-			rm -f "$tmp"
-			[ -n "${s:-}" ] && { jstr "$s"; return; }
-		fi
-	fi
-	echo "unknown"
-}
-
-rules_json() {
-	f=$RULES_DIR/gfw_domains.txt
-	if [ -f "$f" ]; then
-		ts=$(date -r "$f" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "")
-		epoch=$(date -r "$f" +%s 2>/dev/null || echo 0)
-		now=$(date +%s)
-		printf '"last_update":"%s","age_s":%s' "$(jstr "$ts")" "$((now - epoch))"
-	else
-		printf '"last_update":"","age_s":-1'
-	fi
-}
-
-case "${1:-}" in
-status)
-	pid_mo=$(pid_of mosdns)
-	pid_mh=$(pid_of mihomo)
-	rss_mo=$(rss_of_pid "$pid_mo")
-	rss_mh=$(rss_of_pid "$pid_mh")
-	if nft_table_exists ip n1_tproxy; then tp=true; else tp=false; fi
-	if pgrep -f '[u]pdate-rules-and-sub\.sh' >/dev/null 2>&1; then
-		upd_running=true
-	else
-		upd_running=false
-	fi
-	printf '{"ts":"%s","services":{' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
-	printf '"mosdns":{"running":%s,"pid":%s,"rss_kb":%s},' \
-		"$([ -n "$pid_mo" ] && echo true || echo false)" "${pid_mo:-null}" "${rss_mo:-0}"
-	printf '"mihomo":{"running":%s,"pid":%s,"rss_kb":%s},' \
-		"$([ -n "$pid_mh" ] && echo true || echo false)" "${pid_mh:-null}" "${rss_mh:-0}"
-	pid_ts=$(pid_of tailscaled)
-	printf '"n1-tproxy":{"running":%s,"pid":null,"rss_kb":0},' "$tp"
-	printf '"tailscale":{"running":%s,"pid":%s,"rss_kb":%s,"state":"%s"}' \
-		"$([ -n "$pid_ts" ] && echo true || echo false)" "${pid_ts:-null}" "$(rss_of_pid "$pid_ts")" "$(ts_state)"
-	printf '},"nft":{"n1_tproxy":%s,"fw4":%s},' "$tp" "$(nft_table_exists inet fw4 && echo true || echo false)"
-	printf '"rules":{%s},' "$(rules_json)"
-	printf '"update_running":%s,' "$upd_running"
-	if [ -r "$WATCH_STATE" ] && jsonfilter -i "$WATCH_STATE" -e '@.ts' >/dev/null 2>&1; then
-		printf '"watchdog":%s' "$(cat "$WATCH_STATE" 2>/dev/null)"
-	else
-		printf '"watchdog":null'
-	fi
-	printf '}\n'
+case "$cmd" in
+# ===== Tab 1: 总览与自启（兼容 v1 status / restart / update） =====
+overview|status)
+	. "$MOD_DIR/overview.sh"
+	cmd_overview "$@"
 	;;
-
+service-action)
+	. "$MOD_DIR/overview.sh"
+	cmd_service_action "$@"
+	;;
 restart)
-	case "${2:-}" in
-	mosdns|mihomo|n1-tproxy) ;;
-	*) echo '{"ok":false,"message":"不允许的服务名"}' >&2; exit 2 ;;
-	esac
-	if /etc/init.d/"$2" restart >/dev/null 2>&1; then
-		printf '{"ok":true,"service":"%s","message":"已重启"}\n' "$2"
-	else
-		printf '{"ok":false,"service":"%s","message":"重启失败，请查看日志"}\n' "$2"
-		exit 1
-	fi
+	. "$MOD_DIR/overview.sh"
+	cmd_service_action "${1:-}" "restart"
 	;;
-
 update)
-	if pgrep -f '[u]pdate-rules-and-sub\.sh' >/dev/null 2>&1; then
-		printf '{"ok":false,"message":"已有更新任务在运行，请稍后"}\n'
-		exit 0
-	fi
-	if [ ! -x "$UPDATE_SCRIPT" ]; then
-		printf '{"ok":false,"message":"更新脚本不可执行"}\n'
-		exit 1
-	fi
-	(
-		flock -n 9 || exit 0
-		"$UPDATE_SCRIPT" --all >"$MANUAL_LOG" 2>&1
-	) 9>"$MANUAL_LOCK" >/dev/null 2>&1 &
-	printf '{"ok":true,"message":"已在后台触发规则与订阅更新","log":"%s"}\n' "$MANUAL_LOG"
+	. "$MOD_DIR/overview.sh"
+	cmd_update "$@"
+	;;
+speedtest)
+	. "$MOD_DIR/overview.sh"
+	cmd_speedtest "$@"
+	;;
+watchdog-run)
+	. "$MOD_DIR/overview.sh"
+	cmd_watchdog_run "$@"
 	;;
 
+# ===== Tab 2: DNS 与分流 (mosdns) =====
+dns-info)
+	. "$MOD_DIR/dns.sh"
+	cmd_dns_info "$@"
+	;;
+dns-save-config)
+	. "$MOD_DIR/dns.sh"
+	cmd_dns_save_config "$@"
+	;;
+dns-save-rules)
+	. "$MOD_DIR/dns.sh"
+	cmd_dns_save_rules "$@"
+	;;
+dns-save-raw)
+	. "$MOD_DIR/dns.sh"
+	cmd_dns_save_raw "$@"
+	;;
+dns-restore-default)
+	. "$MOD_DIR/dns.sh"
+	cmd_dns_restore_default "$@"
+	;;
+dns-query)
+	. "$MOD_DIR/dns.sh"
+	cmd_dns_query "$@"
+	;;
+
+# ===== Tab 3: 代理与透明转发 (mihomo & n1-tproxy) =====
+proxy-info)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_info "$@"
+	;;
+proxy-save-sub)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_save_sub "$@"
+	;;
+proxy-test-sub)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_test_sub "$@"
+	;;
+proxy-save-mihomo)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_save_mihomo "$@"
+	;;
+proxy-save-header)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_save_header "$@"
+	;;
+proxy-select)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_select "$@"
+	;;
+proxy-delay)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_delay "$@"
+	;;
+proxy-save-tproxy)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_save_tproxy "$@"
+	;;
+
+# ===== Tab 4 & Tab 5: 一期只读状态占位（二期可扩展 magpie.sh / tunnel.sh） =====
+magpie-status)
+	if [ -x "$MOD_DIR/magpie.sh" ]; then
+		. "$MOD_DIR/magpie.sh"
+		cmd_magpie_status "$@"
+	else
+		. "$MOD_DIR/overview.sh"
+		cmd_magpie_status "$@"
+	fi
+	;;
+tunnel-status)
+	if [ -x "$MOD_DIR/tunnel.sh" ]; then
+		. "$MOD_DIR/tunnel.sh"
+		cmd_tunnel_status "$@"
+	else
+		. "$MOD_DIR/overview.sh"
+		cmd_tunnel_status "$@"
+	fi
+	;;
+
+# ===== Tab 6: 守护 / 定时任务 / 日志与快照 =====
+ops-info)
+	. "$MOD_DIR/ops.sh"
+	cmd_ops_info "$@"
+	;;
+ops-save-watchdog)
+	. "$MOD_DIR/ops.sh"
+	cmd_ops_save_watchdog "$@"
+	;;
+ops-watchdog-dry)
+	. "$MOD_DIR/ops.sh"
+	cmd_ops_watchdog_dry "$@"
+	;;
+ops-save-cron)
+	. "$MOD_DIR/ops.sh"
+	cmd_ops_save_cron "$@"
+	;;
+ops-run-cron)
+	. "$MOD_DIR/ops.sh"
+	cmd_ops_run_cron "$@"
+	;;
 logs)
-	case "${2:-}" in
-	mosdns) f=$MOSDNS_LOG ;;
-	watchdog) f=$WATCH_LOG ;;
-	update)
-		if [ -f "$MANUAL_LOG" ]; then f=$MANUAL_LOG; else f=$UPDATE_LOG; fi
-		;;
-	*) echo "unsupported log kind" >&2; exit 2 ;;
-	esac
-	[ -f "$f" ] || exit 0
-	tail -n 80 "$f" 2>/dev/null | grep -viE 'secret|token|passw|api[-_]?key|sub[-_]?url|subscription|BEGIN [A-Z ]*PRIVATE KEY|https?://[^ ]*(sub|token|key)'
+	. "$MOD_DIR/ops.sh"
+	cmd_logs "$@"
+	;;
+ops-snapshot)
+	. "$MOD_DIR/ops.sh"
+	cmd_ops_snapshot "$@"
+	;;
+ops-snapshot-download)
+	. "$MOD_DIR/ops.sh"
+	cmd_ops_snapshot_download "$@"
 	;;
 
 *)
-	echo "usage: $0 status | restart <mosdns|mihomo|n1-tproxy> | update | logs <mosdns|watchdog|update>" >&2
+	json_err "unsupported subcommand"
 	exit 2
 	;;
 esac

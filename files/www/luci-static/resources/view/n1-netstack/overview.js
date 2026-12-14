@@ -1,299 +1,355 @@
 'use strict';
 'require view';
-'require fs';
 'require poll';
-'require ui';
+'require n1-netstack.api as n1api';
 
 /*
- * N1 旁路由总览（luci-app-n1-netstack）
- * 纯 JS 视图，零常驻内存：所有数据通过 rpcd file exec 调用
- * /usr/libexec/n1-netstack-ctl 获取（status / restart / update / logs）。
- * 兼容 OpenWrt 24.10 与 25.12 的 LuCI（client-side JS）。
+ * Tab 1: 总览与自启（luci-app-n1-netstack）
+ * 6 大服务实时卡片（在线/PID/内存/端口/自启开关/启停重启）、系统资源条、刷新频率与快捷工具。
  */
 
-var CTL = '/usr/libexec/n1-netstack-ctl';
-
 var SERVICES = [
-	{ id: 'mosdns',    title: 'mosdns',    desc: 'DNS 分流与缓存' },
-	{ id: 'mihomo',    title: 'mihomo',    desc: '代理内核' },
-	{ id: 'n1-tproxy', title: 'n1-tproxy', desc: 'TPROXY 规则集' },
-	{ id: 'tailscale', title: 'tailscale', desc: '远程组网' }
+	{ id: 'mosdns',      title: 'mosdns',      desc: 'DNS 分流与双缓存' },
+	{ id: 'mihomo',      title: 'mihomo',      desc: '代理内核与策略组' },
+	{ id: 'n1-tproxy',   title: 'n1-tproxy',   desc: 'nftables 透明转发' },
+	{ id: 'magpie',      title: 'magpie',      desc: '本机 AI 模型网关' },
+	{ id: 'cloudflared', title: 'cloudflared', desc: 'Cloudflare 隧道' },
+	{ id: 'tailscale',   title: 'tailscale',   desc: 'Tailscale 远程组网' }
 ];
 
-var LOG_KINDS = [
-	{ id: 'mosdns',   title: 'mosdns 日志' },
-	{ id: 'watchdog', title: 'Watchdog 日志' },
-	{ id: 'update',   title: '更新日志' }
-];
+var STORAGE_KEY = 'n1_netstack_refresh_sec';
 
-function fmtKb(kb) {
-	kb = parseInt(kb, 10) || 0;
-	return kb >= 1024 ? (kb / 1024).toFixed(1) + ' MB' : kb + ' KB';
+function readRefreshPref() {
+	try {
+		var v = window.localStorage.getItem(STORAGE_KEY);
+		if (v === '0' || v === '5' || v === '10' || v === '30')
+			return parseInt(v, 10);
+	}
+	catch (e) {}
+	return 10;
 }
 
-function fmtAge(sec) {
-	sec = parseInt(sec, 10);
-	if (isNaN(sec) || sec < 0) return '未知';
-	if (sec < 60) return sec + ' 秒前';
-	if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前';
-	if (sec < 86400) return Math.floor(sec / 3600) + ' 小时前';
-	return Math.floor(sec / 86400) + ' 天前';
+function saveRefreshPref(sec) {
+	try {
+		window.localStorage.setItem(STORAGE_KEY, String(sec));
+	}
+	catch (e) {}
+}
+
+function barClass(pct) {
+	if (pct >= 85) return 'n1-bar-fill danger';
+	if (pct >= 70) return 'n1-bar-fill warn';
+	return 'n1-bar-fill';
 }
 
 return view.extend({
 	data: null,
-	logKind: 'mosdns',
 	refs: {},
+	pollFn: null,
+	refreshSec: 10,
 
 	load: function() {
-		var self = this;
-
-		poll.add(function() {
-			return self.refresh();
-		}, 10);
-
-		return Promise.all([
-			this.fetchStatus(),
-			this.fetchLog(this.logKind)
-		]);
+		this.refreshSec = readRefreshPref();
+		return n1api.call('overview');
 	},
 
-	fetchStatus: function() {
+	setupPoll: function(sec) {
 		var self = this;
-
-		return fs.exec(CTL, [ 'status' ]).then(function(res) {
-			try {
-				self.data = JSON.parse((res && res.stdout) || '{}');
-			}
-			catch (e) {
-				self.data = { error: '状态数据解析失败' };
-			}
-			return self.data;
-		}).catch(function(err) {
-			self.data = { error: (err && err.message) || '无法调用 n1-netstack-ctl' };
-			return self.data;
-		});
-	},
-
-	fetchLog: function(kind) {
-		return fs.exec(CTL, [ 'logs', kind ]).then(function(res) {
-			return (res && res.stdout) || '（暂无日志）';
-		}).catch(function(err) {
-			return '读取日志失败：' + ((err && err.message) || '未知错误');
-		});
+		if (this.pollFn) {
+			poll.remove(this.pollFn);
+			this.pollFn = null;
+		}
+		this.refreshSec = sec;
+		saveRefreshPref(sec);
+		if (sec > 0) {
+			this.pollFn = function() {
+				return self.refresh();
+			};
+			poll.add(this.pollFn, sec);
+		}
 	},
 
 	refresh: function() {
 		var self = this;
-
-		return this.fetchStatus().then(function() {
-			self.updateCards();
-			return self.updateLogs();
+		return n1api.call('overview').then(function(data) {
+			self.data = data;
+			self.applyData();
+			return data;
 		});
 	},
 
-	updateCards: function() {
+	applyData: function() {
 		var self = this;
 		var data = this.data || {};
 
-		if (data.error) {
-			this.refs.error.style.display = '';
-			this.refs.error.textContent = data.error;
+		if (!data.ok) {
+			this.refs.errBox.style.display = '';
+			this.refs.errBox.textContent = data.message || '状态获取失败';
 			return;
 		}
-		this.refs.error.style.display = 'none';
+		this.refs.errBox.style.display = 'none';
 
 		SERVICES.forEach(function(svc) {
 			var st = (data.services && data.services[svc.id]) || {};
-			var ref = self.refs[svc.id];
+			var ref = self.refs.cards[svc.id];
 			if (!ref) return;
 
-			if (st.running) {
-				ref.badge.textContent = '在线';
-				ref.badge.className = 'label success';
-			} else {
-				ref.badge.textContent = '离线';
-				ref.badge.className = 'label danger';
-			}
+			ref.badge.textContent = st.running ? '在线' : '离线';
+			ref.badge.className = st.running ? 'label success' : 'label danger';
 
-			var parts = [];
-			if (st.pid) parts.push('PID ' + st.pid);
-			if (st.running) parts.push('内存 ' + fmtKb(st.rss_kb));
-			if (st.state) parts.push(st.state);
-			ref.meta.textContent = parts.join(' · ');
+			var metaParts = [];
+			if (st.pid) metaParts.push('PID ' + st.pid);
+			if (st.running && st.rss_kb > 0) metaParts.push('内存 ' + n1api.fmtKb(st.rss_kb));
+			if (st.detail) metaParts.push(st.detail);
+			ref.meta.textContent = metaParts.length ? metaParts.join(' · ') : (st.running ? '运行中' : '未运行');
+
+			var ports = Array.isArray(st.ports) ? st.ports : [];
+			ref.ports.textContent = ports.length ? ('监听端口：' + ports.join(', ')) : '监听端口：—';
+
+			ref.enableChk.checked = !!st.enabled;
+			ref.enableLbl.textContent = st.enabled ? '开机自启：开' : '开机自启：关';
 		});
 
+		var sys = data.system || {};
+		var memPct = parseInt(sys.mem_pct, 10) || 0;
+		var stPct = parseInt(sys.storage_pct, 10) || 0;
+
+		this.refs.memText.textContent = n1api.fmtKb(sys.mem_used_kb) + ' / ' + n1api.fmtKb(sys.mem_total_kb) + ' (' + memPct + '%)';
+		this.refs.memBar.style.width = Math.min(100, Math.max(0, memPct)) + '%';
+		this.refs.memBar.className = barClass(memPct);
+
+		this.refs.stText.textContent = n1api.fmtKb(sys.storage_used_kb) + ' / ' + n1api.fmtKb(sys.storage_total_kb) + ' (' + stPct + '%)';
+		this.refs.stBar.style.width = Math.min(100, Math.max(0, stPct)) + '%';
+		this.refs.stBar.className = barClass(stPct);
+
+		this.refs.sysMeta.textContent = 'OpenWrt ' + (data.openwrt || '—')
+			+ ' · 运行时长 ' + n1api.fmtUptime(sys.uptime_s)
+			+ (sys.load ? (' · 负载 ' + sys.load) : '');
+
 		var rules = data.rules || {};
-		this.refs.rules.textContent = rules.last_update
-			? ('规则更新于 ' + rules.last_update + '（' + fmtAge(rules.age_s) + '）')
-			: '尚未找到规则文件';
+		this.refs.rulesInfo.textContent = rules.last_update
+			? ('规则最近更新：' + rules.last_update + '（' + n1api.fmtAge(rules.age_s) + '）')
+			: '尚未检测到规则文件';
+
+		this.refs.updBadge.style.display = data.update_running ? '' : 'none';
 
 		var wd = data.watchdog;
 		if (wd && wd.ts) {
-			this.refs.watchdog.textContent = 'Watchdog ' + wd.ts + '：mosdns ' + wd.mosdns
-				+ ' / mihomo ' + wd.mihomo + ' / tproxy ' + wd['n1-tproxy'];
-			this.refs.watchdog.style.display = '';
+			this.refs.wdInfo.textContent = 'Watchdog 最近巡检（' + wd.ts + '）：mosdns=' + wd.mosdns
+				+ ' / mihomo=' + wd.mihomo + ' / n1-tproxy=' + wd['n1-tproxy'];
 		}
 		else {
-			this.refs.watchdog.style.display = 'none';
+			this.refs.wdInfo.textContent = 'Watchdog：暂无巡检记录';
 		}
-
-		this.refs.updateRunning.style.display = data.update_running ? '' : 'none';
 	},
 
-	updateLogs: function() {
+	handleSvcAction: function(svc, action, label) {
 		var self = this;
-		var kind = this.logKind;
+		var warnText = '确认对 ' + svc.title + '（' + svc.desc + '）执行「' + label + '」？';
+		if (action === 'stop' || action === 'restart')
+			warnText += '期间相关网络或网关服务可能短暂中断。';
 
-		return this.fetchLog(kind).then(function(text) {
-			if (self.logKind === kind && self.refs.log)
-				self.refs.log.textContent = text;
-			return text;
-		});
+		n1api.confirm(label + ' ' + svc.title, warnText, '确认' + label,
+			action === 'stop' ? 'cbi-button-reset' : 'cbi-button-apply',
+			function() {
+				n1api.call('service-action', [ svc.id, action ]).then(function(res) {
+					n1api.toast(svc.title + ' ' + label + '：' + (res.message || (res.ok ? '成功' : '失败')),
+						res.ok ? 'info' : 'danger');
+					window.setTimeout(function() { self.refresh(); }, 1800);
+				});
+			});
 	},
 
-	switchLog: function(kind) {
+	handleAutostartToggle: function(svc, checkbox) {
 		var self = this;
-
-		this.logKind = kind;
-		Object.keys(this.refs.tabs || {}).forEach(function(id) {
-			self.refs.tabs[id].className = (id === kind) ? 'btn cbi-button cbi-button-action' : 'btn cbi-button';
+		var act = checkbox.checked ? 'enable' : 'disable';
+		checkbox.disabled = true;
+		n1api.call('service-action', [ svc.id, act ]).then(function(res) {
+			checkbox.disabled = false;
+			if (!res.ok) {
+				checkbox.checked = !checkbox.checked;
+				n1api.toast(svc.title + ' 自启切换失败：' + (res.message || '未知错误'), 'danger');
+			}
+			else {
+				n1api.toast(svc.title + ' 已' + (act === 'enable' ? '开启' : '关闭') + '开机自启', 'info');
+			}
+			self.refresh();
 		});
-		if (this.refs.log) this.refs.log.textContent = '载入中…';
-		return this.updateLogs();
 	},
 
 	handleUpdate: function(ev) {
 		var self = this;
-
 		ev.target.disabled = true;
-		return fs.exec(CTL, [ 'update' ]).then(function(res) {
-			var msg = '已触发更新';
-			try { msg = JSON.parse(res.stdout || '{}').message || msg; } catch (e) {}
-			ui.addNotification(null, E('p', {}, msg), 'info');
-			self.logKind = 'update';
-			return self.switchLog('update');
-		}).catch(function(err) {
-			ui.addNotification(null, E('p', {}, '触发更新失败：' + ((err && err.message) || '未知错误')), 'danger');
+		n1api.call('update').then(function(res) {
+			n1api.toast(res.message || '已提交更新任务', res.ok ? 'info' : 'warning');
+			self.refresh();
 		}).then(function() {
 			ev.target.disabled = false;
 		});
 	},
 
-	handleRestart: function(svc) {
+	handleWatchdogRun: function(ev) {
 		var self = this;
-
-		ui.showModal('重启 ' + svc.title, [
-			E('p', {}, '确认重启 ' + svc.title + '（' + svc.desc + '）？期间该服务会短暂中断。'),
-			E('div', { 'class': 'right' }, [
-				E('button', {
-					'class': 'btn',
-					'click': ui.hideModal
-				}, '取消'),
-				' ',
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'click': function() {
-						ui.hideModal();
-						fs.exec(CTL, [ 'restart', svc.id ]).then(function(res) {
-							var msg = '重启已提交';
-							try { msg = JSON.parse(res.stdout || '{}').message || msg; } catch (e) {}
-							ui.addNotification(null, E('p', {}, svc.title + '：' + msg), 'info');
-						}).catch(function(err) {
-							ui.addNotification(null, E('p', {}, '重启失败：' + ((err && err.message) || '未知错误')), 'danger');
-						}).then(function() {
-							window.setTimeout(function() { self.refresh(); }, 2500);
-						});
-					}
-				}, '确认重启')
-			])
-		]);
+		ev.target.disabled = true;
+		n1api.call('watchdog-run').then(function(res) {
+			n1api.toast(res.message || 'Watchdog 自检完成', res.ok ? 'info' : 'warning');
+			self.refresh();
+		}).then(function() {
+			ev.target.disabled = false;
+		});
 	},
 
-	render: function() {
+	handleSpeedtest: function(ev) {
 		var self = this;
+		ev.target.disabled = true;
+		this.refs.speedResult.textContent = '正在经 127.0.0.1:7890 探测 Google 204…';
+		n1api.call('speedtest').then(function(res) {
+			if (res.ok) {
+				self.refs.speedResult.innerHTML = '';
+				self.refs.speedResult.appendChild(E('span', { 'class': 'label success' }, 'HTTP ' + res.http_code));
+				self.refs.speedResult.appendChild(document.createTextNode(' 延迟 ' + res.latency_ms + ' ms（经 7890）'));
+			}
+			else {
+				self.refs.speedResult.innerHTML = '';
+				self.refs.speedResult.appendChild(E('span', { 'class': 'label danger' }, '失败'));
+				self.refs.speedResult.appendChild(document.createTextNode(' ' + (res.message || '探测异常')));
+			}
+		}).then(function() {
+			ev.target.disabled = false;
+		});
+	},
 
-		this.refs.tabs = {};
-		this.refs.error = E('div', { 'class': 'alert-message warning', 'style': 'display:none' }, '');
-		this.refs.rules = E('span', {}, '载入中…');
-		this.refs.watchdog = E('div', { 'class': 'n1-wd', 'style': 'display:none' }, '');
-		this.refs.updateRunning = E('span', { 'class': 'label warning', 'style': 'display:none' }, '更新进行中');
-		this.refs.log = E('pre', { 'class': 'n1-log' }, '载入中…');
+	render: function(initialData) {
+		var self = this;
+		this.data = initialData || {};
+		this.refs = { cards: {} };
 
-		var cards = E('div', { 'class': 'n1-cards' }, SERVICES.map(function(svc) {
+		this.refs.errBox = E('div', { 'class': 'alert-message warning', 'style': 'display:none' }, '');
+		this.refs.updBadge = E('span', { 'class': 'label warning', 'style': 'display:none' }, '规则更新运行中');
+		this.refs.speedResult = E('span', { 'class': 'n1-muted' }, '');
+		this.refs.memText = E('span', { 'class': 'n1-mono' }, '—');
+		this.refs.memBar = E('div', { 'class': 'n1-bar-fill', 'style': 'width:0%' });
+		this.refs.stText = E('span', { 'class': 'n1-mono' }, '—');
+		this.refs.stBar = E('div', { 'class': 'n1-bar-fill', 'style': 'width:0%' });
+		this.refs.sysMeta = E('div', { 'class': 'n1-muted' }, '载入中…');
+		this.refs.rulesInfo = E('div', { 'class': 'n1-muted' }, '');
+		this.refs.wdInfo = E('div', { 'class': 'n1-muted' }, '');
+
+		var refreshSelect = E('select', {
+			'class': 'cbi-input-select',
+			'style': 'width:auto',
+			'change': function(ev) {
+				self.setupPoll(parseInt(ev.target.value, 10) || 0);
+			}
+		}, [
+			E('option', { 'value': '5',  'selected': this.refreshSec === 5  ? 'selected' : null }, '自动刷新：5 秒'),
+			E('option', { 'value': '10', 'selected': this.refreshSec === 10 ? 'selected' : null }, '自动刷新：10 秒'),
+			E('option', { 'value': '30', 'selected': this.refreshSec === 30 ? 'selected' : null }, '自动刷新：30 秒'),
+			E('option', { 'value': '0',  'selected': this.refreshSec === 0  ? 'selected' : null }, '自动刷新：关闭')
+		]);
+
+		var cardsEl = E('div', { 'class': 'n1-grid' }, SERVICES.map(function(svc) {
 			var badge = E('span', { 'class': 'label' }, '…');
-			var meta = E('span', { 'class': 'n1-meta' }, '');
+			var meta = E('div', { 'class': 'n1-mono', 'style': 'margin:4px 0' }, '—');
+			var ports = E('div', { 'class': 'n1-muted n1-mono' }, '监听端口：—');
+			var enableChk = E('input', {
+				'type': 'checkbox',
+				'change': function() { self.handleAutostartToggle(svc, enableChk); }
+			});
+			var enableLbl = E('span', { 'class': 'n1-muted' }, '开机自启');
 
-			self.refs[svc.id] = { badge: badge, meta: meta };
+			self.refs.cards[svc.id] = {
+				badge: badge,
+				meta: meta,
+				ports: ports,
+				enableChk: enableChk,
+				enableLbl: enableLbl
+			};
 
 			return E('div', { 'class': 'n1-card' }, [
 				E('div', { 'class': 'n1-card-head' }, [
-					E('strong', {}, svc.title),
-					' ',
+					E('span', { 'class': 'n1-title' }, svc.title),
 					badge
 				]),
-				E('div', { 'class': 'n1-desc' }, svc.desc),
+				E('div', { 'class': 'n1-muted' }, svc.desc),
 				meta,
+				ports,
+				E('div', { 'style': 'margin-top:8px' }, [
+					E('label', { 'class': 'n1-switch' }, [ enableChk, enableLbl ])
+				]),
 				E('div', { 'class': 'n1-actions' }, [
 					E('button', {
+						'class': 'btn cbi-button cbi-button-positive',
+						'click': function() { self.handleSvcAction(svc, 'start', '启动'); }
+					}, '启动'),
+					E('button', {
 						'class': 'btn cbi-button cbi-button-action',
-						'click': function() { self.handleRestart(svc); }
-					}, '重启')
+						'click': function() { self.handleSvcAction(svc, 'restart', '重启'); }
+					}, '重启'),
+					E('button', {
+						'class': 'btn cbi-button cbi-button-reset',
+						'click': function() { self.handleSvcAction(svc, 'stop', '停止'); }
+					}, '停止')
 				])
 			]);
 		}));
 
-		var tabs = E('div', { 'class': 'n1-tabs' }, LOG_KINDS.map(function(k) {
-			var btn = E('button', {
-				'class': 'btn cbi-button',
-				'click': function() { self.switchLog(k.id); }
-			}, k.title);
+		var resEl = E('div', { 'class': 'n1-grid-2' }, [
+			E('div', { 'class': 'n1-card' }, [
+				E('div', { 'class': 'n1-card-head' }, [
+					E('strong', {}, '系统内存'),
+					this.refs.memText
+				]),
+				E('div', { 'class': 'n1-bar-track' }, [ this.refs.memBar ])
+			]),
+			E('div', { 'class': 'n1-card' }, [
+				E('div', { 'class': 'n1-card-head' }, [
+					E('strong', {}, '持久化分区 (/mnt/mmcblk2p4)'),
+					this.refs.stText
+				]),
+				E('div', { 'class': 'n1-bar-track' }, [ this.refs.stBar ])
+			])
+		]);
 
-			self.refs.tabs[k.id] = btn;
-			return btn;
-		}));
-
-		var view = E('div', { 'class': 'cbi-map' }, [
-			E('style', {}, [
-				'.n1-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0}',
-				'.n1-card{border:1px solid rgba(127,127,127,.28);border-radius:6px;padding:10px 12px}',
-				'.n1-card-head{display:flex;justify-content:space-between;align-items:center}',
-				'.n1-desc{opacity:.7;font-size:90%;margin:4px 0}',
-				'.n1-meta{font-family:monospace;font-size:90%;display:block;min-height:1.2em}',
-				'.n1-actions{margin-top:8px}',
-				'.n1-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 6px}',
-				'.n1-log{max-height:22em;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:90%;padding:8px;border:1px solid rgba(127,127,127,.28);border-radius:6px}',
-				'.n1-wd{font-size:90%;opacity:.85;margin:6px 0}'
-			].join('')),
-			E('h2', {}, 'N1 旁路由'),
-			this.refs.error,
+		var node = E('div', { 'class': 'cbi-map' }, [
+			n1api.baseStyle(),
+			E('h2', {}, 'N1 旁路由 — 总览与自启'),
+			this.refs.errBox,
 			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'class': 'n1-bar' }, [
+				E('div', { 'class': 'n1-toolbar' }, [
 					E('button', {
 						'class': 'btn cbi-button cbi-button-apply',
 						'click': function(ev) { self.handleUpdate(ev); }
 					}, '立即更新规则与订阅'),
-					' ',
+					E('button', {
+						'class': 'btn cbi-button cbi-button-action',
+						'click': function(ev) { self.handleWatchdogRun(ev); }
+					}, '立即跑 Watchdog 自检'),
+					E('button', {
+						'class': 'btn cbi-button',
+						'click': function(ev) { self.handleSpeedtest(ev); }
+					}, '一键 7890 Google 204 测速'),
 					E('button', {
 						'class': 'btn cbi-button',
 						'click': function() { self.refresh(); }
 					}, '手动刷新'),
-					' ',
-					this.refs.updateRunning
+					refreshSelect,
+					this.refs.updBadge
 				]),
-				cards,
-				E('p', {}, [ this.refs.rules ]),
-				this.refs.watchdog
-			]),
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '运行日志（最近 80 行，已脱敏）'),
-				tabs,
-				this.refs.log
+				E('div', { 'style': 'margin:4px 0 8px' }, [ this.refs.speedResult ]),
+				resEl,
+				E('div', { 'style': 'display:flex;flex-direction:column;gap:4px;margin:6px 0 10px' }, [
+					this.refs.sysMeta,
+					this.refs.rulesInfo,
+					this.refs.wdInfo
+				]),
+				cardsEl
 			])
 		]);
 
-		this.refs.tabs[this.logKind].className = 'btn cbi-button cbi-button-action';
-		return view;
+		this.applyData();
+		this.setupPoll(this.refreshSec);
+		return node;
 	},
 
 	handleSaveApply: null,
