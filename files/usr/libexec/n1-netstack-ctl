@@ -56,8 +56,13 @@ svc_json() {
 
 ts_state() {
 	if command -v tailscale >/dev/null 2>&1; then
-		s=$(timeout 5 tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null)
-		[ -n "${s:-}" ] && { jstr "$s"; return; }
+		tmp=$(mktemp /tmp/n1-ts.XXXXXX 2>/dev/null) || tmp=
+		if [ -n "$tmp" ]; then
+			timeout 5 tailscale status --json >"$tmp" 2>/dev/null
+			s=$(jsonfilter -i "$tmp" -e '@.BackendState' 2>/dev/null)
+			rm -f "$tmp"
+			[ -n "${s:-}" ] && { jstr "$s"; return; }
+		fi
 	fi
 	echo "unknown"
 }

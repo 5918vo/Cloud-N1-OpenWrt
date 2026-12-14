@@ -133,6 +133,15 @@ jobs:
           sleep 10
         done
 
+    - name: Normalize bundled files (ownership and exec bits)
+      run: |
+        if [[ -d openwrt/files ]]; then
+          # 构建用户 uid 会被带进固件（/etc/crontabs/root 非 root 会导致 busybox crond 忽略任务），
+          # 统一改成 root:root，并给脚本补执行位（早期 0644 让 LuCI 页 fs.exec 拿不到输出）。
+          sudo chown -R root:root openwrt/files
+          sudo find openwrt/files -type f \( -name '*.sh' -o -path '*/init.d/*' -o -path '*/libexec/*' \) -exec chmod 755 {} +
+        fi
+
     - name: Install feeds
       run: |
         cd openwrt

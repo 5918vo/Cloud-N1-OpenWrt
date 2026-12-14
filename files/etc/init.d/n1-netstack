@@ -15,6 +15,13 @@ start() {
              /usr/share/n1-netstack/scripts/watchdog.sh; do
         [ -f "$f" ] && chmod 755 "$f" 2>/dev/null
     done
+    # /etc/crontabs/root 若被打包成非 root 属主，busybox crond 会整份忽略（watchdog/更新任务静默不跑）
+    if [ -f /etc/crontabs/root ]; then
+        if [ "$(stat -c %U /etc/crontabs/root 2>/dev/null)" != root ]; then
+            chown root:root /etc/crontabs/root
+            /etc/init.d/cron reload >/dev/null 2>&1
+        fi
+    fi
     [ -x /usr/share/n1-netstack/setup.sh ] || return 0
     /usr/share/n1-netstack/setup.sh boot
 }
