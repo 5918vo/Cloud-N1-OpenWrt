@@ -54,11 +54,16 @@ svc_json() {
 	printf '"%s":{"running":false,"pid":null,"rss_kb":0}' "$svc"
 }
 
+run_tmo() {
+	_t=$1; shift
+	if command -v timeout >/dev/null 2>&1; then timeout "$_t" "$@"; else "$@"; fi
+}
+
 ts_state() {
 	if command -v tailscale >/dev/null 2>&1; then
 		tmp=$(mktemp /tmp/n1-ts.XXXXXX 2>/dev/null) || tmp=
 		if [ -n "$tmp" ]; then
-			timeout 5 tailscale status --json >"$tmp" 2>/dev/null
+			run_tmo 5 tailscale status --json >"$tmp" 2>/dev/null
 			s=$(jsonfilter -i "$tmp" -e '@.BackendState' 2>/dev/null)
 			rm -f "$tmp"
 			[ -n "${s:-}" ] && { jstr "$s"; return; }

@@ -68,10 +68,16 @@ if update_running; then
 	exit 0
 fi
 
+# timeout 在精简固件里可能不存在（busybox 未启用该 applet）
+run_tmo() {
+	_t=$1; shift
+	if command -v timeout >/dev/null 2>&1; then timeout "$_t" "$@"; else "$@"; fi
+}
+
 # ---------- 探活 ----------
 mosdns_ok() {
 	# 1) 直连本机 53 的真实查询（只查国内稳定域名）
-	ans=$(timeout "$DNS_TIMEOUT" nslookup www.baidu.com 127.0.0.1 2>/dev/null \
+	ans=$(run_tmo "$DNS_TIMEOUT" nslookup www.baidu.com 127.0.0.1 2>/dev/null \
 		| awk -F'Address: ' '/Address/ {a=$2} END {print a}')
 	case "$ans" in
 	""|0.0.0.0|127.0.0.1) ;;

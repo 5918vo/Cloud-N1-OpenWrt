@@ -68,6 +68,8 @@ CONFIG_PACKAGE_btrfs-progs=y
 CONFIG_PACKAGE_f2fs-tools=y
 CONFIG_PACKAGE_uuidgen=y
 CONFIG_PACKAGE_jq=y
+# 精简固件 busybox 未启用 timeout applet（watchdog / 管理页需要）
+CONFIG_PACKAGE_coreutils-timeout=y
 CONFIG_PACKAGE_pv=y
 CONFIG_PACKAGE_parted=y
 
