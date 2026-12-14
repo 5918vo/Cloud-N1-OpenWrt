@@ -8,6 +8,13 @@ START=99
 STOP=01
 
 start() {
+    # 兜底补齐执行位：早期打包把 files/ 里的脚本装成了 0644，
+    # 会导致 LuCI「N1 旁路由」页 fs.exec 拿不到 stdout（全显示离线/暂无日志）。
+    for f in /usr/libexec/n1-netstack-ctl \
+             /usr/share/n1-netstack/setup.sh \
+             /usr/share/n1-netstack/scripts/watchdog.sh; do
+        [ -f "$f" ] && chmod 755 "$f" 2>/dev/null
+    done
     [ -x /usr/share/n1-netstack/setup.sh ] || return 0
     /usr/share/n1-netstack/setup.sh boot
 }
