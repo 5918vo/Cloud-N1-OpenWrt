@@ -111,6 +111,25 @@
   `/usr/share/n1-netstack/install-binaries.sh` 下载），写入 `mihomo/.sub-url` 后执行
   `update-rules-and-sub.sh --all`。
 
+## 模型网关 magpie（可选）
+
+固件内置 `/etc/init.d/magpie` 启动脚本，用于在 N1 上跑官方 [yetone/magpie-releases](https://github.com/yetone/magpie-releases) 的静态 `magpie-cli-linux-arm64`（musl 可直接运行，无需 Docker）。二进制较大（约 92 MB），**不随固件打包**，首次手动安装：
+
+```sh
+mkdir -p /mnt/mmcblk2p4/model-gateway/bin
+# 在能访问 GitHub 的机器上下载后拷入，或：
+wget -O /mnt/mmcblk2p4/model-gateway/bin/magpie \
+  https://github.com/yetone/magpie-releases/releases/latest/download/magpie-cli-linux-arm64
+chmod +x /mnt/mmcblk2p4/model-gateway/bin/magpie
+/etc/init.d/magpie enable && /etc/init.d/magpie start
+```
+
+- 网关监听 `0.0.0.0:3425`（`MAGPIE_ADDR`），控制台 `http://<设备 IP>:3430`；不带 key 调 `/v1/models` 返回 `401`。
+- 密钥都在持久化分区、权限 `600`：`.web-key`（控制台登录，首次启动自动生成 32 位十六进制）、`.gateway-key`（客户端调用；用 `magpie gateway-key add <名字>` 生成后自行保存）。
+- 日志在 `/tmp/magpie.log`（启动横幅里的 `?k=` 链接会在 25 秒后擦除，避免密钥进日志）。
+- 二进制缺失时服务优雅跳过，不报错。防火墙沿用 `lan` 与 `tailscale0` 放行、`wan` 拒绝。
+- ⚠️ 映射到公网必须加 Cloudflare Access 或等效强鉴权，否则等于把管理台暴露出去。
+
 ## 25.12 测试分支（`openwrt-25.12`）
 
 从 `main` 拉出，仅用于验证 OpenWrt 25.12 线，不影响 `main` 与正式 Release：

@@ -1,0 +1,59 @@
+#!/bin/sh /etc/rc.common
+# magpie 模型网关（官方 yetone/magpie-releases 的 magpie-cli-linux-arm64，静态 Go 二进制，musl 可直接跑）
+#
+# 二进制、配置和密钥都放在持久化分区，只有日志写 /tmp（保护 eMMC）：
+#   /mnt/mmcblk2p4/model-gateway/bin/magpie        二进制（不入库，首次手动安装）
+#   /mnt/mmcblk2p4/model-gateway/config/           配置目录（700）
+#   /mnt/mmcblk2p4/model-gateway/.web-key          控制台登录密钥（600，32 位十六进制，首次启动自动生成）
+#   /mnt/mmcblk2p4/model-gateway/.gateway-key      调用网关的 key（600，由 `magpie gateway-key add` 生成后保存）
+#   /tmp/magpie.log                                运行日志
+#
+# 启用：/etc/init.d/magpie enable && /etc/init.d/magpie start
+# 二进制缺失时优雅跳过（不报错、不刷日志），装上后 restart 即可。
+
+START=97
+STOP=10
+USE_PROCD=1
+NAME=magpie
+BASE=/mnt/mmcblk2p4/model-gateway
+
+web_key() {
+	[ -s "$BASE/.web-key" ] || {
+		mkdir -p "$BASE"
+		( head -c 16 /dev/urandom | hexdump -v -e "/1 \"%02x\"" ) > "$BASE/.web-key"
+		chmod 600 "$BASE/.web-key"
+	}
+	cat "$BASE/.web-key"
+}
+
+# 启动横幅会带一次 ?k=<web key> 链接，只为方便人点开；日志里不该留密钥，启动 25 秒后擦掉。
+scrub_log() {
+	sed -i 's/?k=[0-9a-f]\{16,64\}//g' /tmp/magpie.log 2>/dev/null
+	chmod 600 /tmp/magpie.log 2>/dev/null
+}
+
+start_service() {
+	[ -x "$BASE/bin/magpie" ] || {
+		logger -t magpie "binary missing at $BASE/bin/magpie, service skipped"
+		return 0
+	}
+	mkdir -p "$BASE/config"
+	chmod 700 "$BASE/config"
+	key="$(web_key)"
+	: > /tmp/magpie.log
+	procd_open_instance
+	procd_set_param command /bin/sh -c "exec $BASE/bin/magpie web --addr 0.0.0.0:3430 --lan --no-open --gateway >>/tmp/magpie.log 2>&1"
+	procd_set_param env HOME="$BASE/config" XDG_CONFIG_HOME="$BASE/config" TMPDIR=/tmp \
+		MAGPIE_ADDR=0.0.0.0:3425 MAGPIE_PUBLIC_URL=http://192.168.5.3:3425 MAGPIE_WEB_KEY="$key"
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+	( sleep 25; scrub_log ) &
+}
+
+stop_service() {
+	scrub_log
+}
+
+service_triggers() {
+	procd_add_reload_trigger magpie
+}
