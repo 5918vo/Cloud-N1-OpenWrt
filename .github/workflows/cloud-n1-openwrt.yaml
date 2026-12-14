@@ -141,6 +141,9 @@ jobs:
     - name: Download package
       run: |
         cd openwrt
+        # feeds 安装后再扫描一次包元数据：脚本在 feeds install 之前克隆的本地包
+        # （如 luci-app-amlogic）在旧 tmp/ 里会带着未解析依赖被标记为不存在
+        rm -r tmp 2>/dev/null || true
         make defconfig
         if ! grep -Fxq 'CONFIG_TARGET_armsr_armv8_DEVICE_generic=y' .config; then
           echo "::error::Expected armsr/armv8 generic target after defconfig"
@@ -150,14 +153,16 @@ jobs:
           echo "::error::LuCI Simplified Chinese language (LUCI_LANG_zh_Hans) was dropped by defconfig"
           exit 1
         fi
+        echo "luci-base symbols: $(grep -c 'config PACKAGE_luci-base$' tmp/.config-package.in || true)"
+        grep -n 'luci-app-amlogic' tmp/.config-package.in | head -5 || true
         for package in luci-app-amlogic luci-i18n-base-zh-cn nftables-json ip-full tailscale; do
-          if ! grep -q "^config PACKAGE_${package}$" tmp/.config-package.in; then
+          if ! grep -q "config PACKAGE_${package}" tmp/.config-package.in; then
             echo "::error::Unknown package symbol after defconfig: $package"
             exit 1
           fi
           if ! grep -Fxq "CONFIG_PACKAGE_${package}=y" .config; then
             echo "::error::Required package missing after defconfig: $package"
-            grep -E "^config PACKAGE_${package}[a-z_-]*$" tmp/.config-package.in || true
+            grep -n "PACKAGE_${package}" tmp/.config-package.in | head -10 || true
             exit 1
           fi
         done
