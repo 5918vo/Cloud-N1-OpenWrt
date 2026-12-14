@@ -61,6 +61,10 @@ install_if_missing "$SRC/mosdns/rules/china_ip_list.txt"     "$STACK/mosdns/rule
 install_if_missing "$SRC/mosdns/rules/gfw_domains.txt"       "$STACK/mosdns/rules/gfw_domains.txt"       644
 install_if_missing "$SRC/tproxy/setup-tproxy.sh"             "$STACK/tproxy/setup-tproxy.sh"             755
 install_if_missing "$SRC/scripts/update-rules-and-sub.sh"    "$STACK/scripts/update-rules-and-sub.sh"    755
+install_if_missing "$SRC/scripts/watchdog.sh"            "$STACK/scripts/watchdog.sh"                755
+
+# cron 任务（更新 + 探活）来自固件 /etc/crontabs/root，重载一次以立即生效
+[ -f /etc/crontabs/root ] && /etc/init.d/cron reload 2>/dev/null
 
 # mihomo 本地 API 密钥（仅存在于持久化分区；缺失时随机生成）
 SECRET_FILE="$STACK/mihomo/.api-secret"
