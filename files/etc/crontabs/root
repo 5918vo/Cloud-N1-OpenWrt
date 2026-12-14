@@ -2,3 +2,5 @@
 30 4 * * 0 /mnt/mmcblk2p4/net-stack/scripts/update-rules-and-sub.sh --all >/tmp/n1-update.log 2>&1
 # 每 2 分钟探活 mosdns/mihomo/n1-tproxy，连续 2 次失败自动重启（状态只在 /tmp）
 */2 * * * * /mnt/mmcblk2p4/net-stack/scripts/watchdog.sh >/dev/null 2>&1
+# 每周日 05:00 自动更新 magpie 二进制（错开 04:30 规则更新；校验+原子切换+失败回滚）
+0 5 * * 0 /mnt/mmcblk2p4/model-gateway/scripts/update-magpie.sh >/dev/null 2>&1
