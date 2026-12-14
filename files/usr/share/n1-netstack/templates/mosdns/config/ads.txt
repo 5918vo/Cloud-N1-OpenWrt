@@ -1,0 +1,4 @@
+# 广告/跟踪域名种子表（占位）。
+# 首次开机后执行 /mnt/mmcblk2p4/net-stack/scripts/update-rules-and-sub.sh --rules-only
+# 会用 anti-AD 全量列表（5 万条以上）替换本文件。
+example-ads.invalid

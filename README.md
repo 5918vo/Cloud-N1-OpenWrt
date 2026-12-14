@@ -1,6 +1,9 @@
 # 斐讯 N1 OpenWrt 固件
 
-本项目使用 GitHub Actions 编译 Lean 的 OpenWrt 源码，并打包成适用于斐讯 N1（S905D）的刷机镜像。
+本项目使用 GitHub Actions 编译 OpenWrt 源码，并打包成适用于斐讯 N1（S905D）的刷机镜像。
+
+- `main` 分支：Lean LEDE 源码（`coolsnowwolf/lede`）。
+- `openwrt-25.12` 分支：官方 [openwrt/openwrt](https://github.com/openwrt/openwrt) `openwrt-25.12` 源码，用于 25.12 测试构建。
 
 **[下载最新固件](https://github.com/huangqian8/Cloud-N1-OpenWrt/releases/latest)** · [查看构建记录](https://github.com/huangqian8/Cloud-N1-OpenWrt/actions/workflows/cloud-n1-openwrt.yaml)
 
@@ -8,7 +11,7 @@
 
 - **定时编译**　每周日北京时间 16:00 触发。
 - **推送编译**　向 `main` 推送对 `script.sh`、`config.sh`、`.github/workflows/cloud-n1-openwrt.yaml` 或 `files/` 下文件的修改时触发。
-- **手动编译**　在 Actions 页面选择 **Cloud N1 OpenWrt**，点击 **Run workflow**。
+- **手动编译**　在 Actions 页面选择 **Cloud N1 OpenWrt**，点击 **Run workflow**（`openwrt-25.12` 分支需选择该分支后手动触发）。
 
 ## 构建记录保留规则
 
@@ -19,13 +22,24 @@
 编译目标为 ARM SystemReady（`armsr`），子目标为 64 位 `armv8`。完整编译选项见 [config.sh](config.sh)。
 
 <details>
-<summary>额外启用的插件和主题</summary>
+<summary>额外启用的插件</summary>
 
+- `luci` + `luci-i18n-base-zh-cn`（25.12 为 JS 版 LuCI，默认 bootstrap 主题）
+- `luci-app-amlogic`（在线更新/固件升级，ophub main 分支 JS 版）
+- `tailscale`
+
+</details>
+
+<details>
+<summary>已禁用的重型组件</summary>
+
+- `docker` / `dockerd` / `containerd` / `runc` / `tini`
 - `luci-app-docker`
 - `luci-app-dockerman`
-- `luci-theme-opentomcat`
 - `luci-app-adguardhome`
-- `luci-app-amlogic`
+- `luci-app-vsftpd` / `vsftpd-alt`
+- `ttyd`
+- `aliyundrive-webdav`
 
 </details>
 
@@ -70,6 +84,36 @@
 - `luci-app-vsftpd`
 
 </details>
+
+## 旁路由与在线更新（net-stack）
+
+固件内置一套「黄金混合模式」旁路由默认值，编译即以 `files/` 覆盖到镜像：
+
+- **网络**：LAN 静态 `192.168.5.3/24`，网关/DNS `192.168.5.1`；关闭 DHCPv4/DHCPv6/RA、
+  dnsmasq 不占 53 端口，`lan` 区 `masq=1`，关闭 flow offloading。
+- **在线更新**：`luci-app-amlogic` 预置固件源为本仓库（`5918vo/Cloud-N1-OpenWrt`，
+  `*.img.gz`，内核取 `ophub/kernel`），可在 LuCI 里直接检查/更新。
+- **DNS/代理栈**：`/usr/share/n1-netstack/` 提供 mosdns（三段式分流 + 国内/境外 DoH）、
+  mihomo（mixed-port 7890 / tproxy 7893）、n1-tproxy（`table ip n1_tproxy`）与每周自动
+  更新脚本模板。首次开机由 `/etc/init.d/n1-netstack` 幂等安装到持久化分区
+  `/mnt/mmcblk2p4/net-stack/`，详见 [files/usr/share/n1-netstack/README.md](files/usr/share/n1-netstack/README.md)。
+- **所需内核/软件包**：`kmod-nft-tproxy`、`kmod-nft-socket`、`ip-full`、`nftables-json`、
+  `curl`、`ca-bundle`、`ca-certificates`、`tailscale`、`kmod-tun`。
+- **凭据不入库**：订阅 URL、`9095` API 密钥、Tailscale/SSH/Wi-Fi 凭据都不进仓库；
+  `header.yaml` 仅保留 `__API_SECRET__` 占位，设备首次开机时生成随机密钥。
+- **立即可用**：放好 aarch64 的 `mihomo`/`mosdns` 二进制（或用
+  `/usr/share/n1-netstack/install-binaries.sh` 下载），写入 `mihomo/.sub-url` 后执行
+  `update-rules-and-sub.sh --all`。
+
+## 25.12 测试分支（`openwrt-25.12`）
+
+从 `main` 拉出，仅用于验证 OpenWrt 25.12 线，不影响 `main` 与正式 Release：
+
+- 源码切到官方 `openwrt/openwrt` 的 `openwrt-25.12` 分支，feeds 使用官方 `openwrt-25.12` 分支
+- 25.12 同时支持 opkg（默认）与 apk（`CONFIG_USE_APK=y`）；当前保留 opkg 以兼容 `luci-app-amlogic` 与 flippy 打包流程
+- 内置的旁路由/在线更新默认值与 `main` 分支一致（同一套 `files/`）
+- Release tag 前缀 `25.12-`，`prerelease: true`，且本分支不执行 `Remove old Releases`（避免误删 `main` 的正式 Release）
+- 首次登录请立即设置 root 密码
 
 ## 界面预览
 

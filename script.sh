@@ -1,4 +1,6 @@
 #!/bin/bash
+# OpenWrt 25.12 分支：官方源码 feeds 已含 luci/packages/routing/telephony/video，
+# 这里只补 luci-app-amlogic（在线更新/固件升级），并设置默认 LAN IP。
 set -euo pipefail
 cd openwrt
 
@@ -14,23 +16,11 @@ clone_retry() {
   return 1
 }
 
-# Add luci-app-adguardhome
-clone_retry https://github.com/rufengsuixing/luci-app-adguardhome.git package-temp/luci-app-adguardhome
-mv -f package-temp/luci-app-adguardhome package/lean/
-rm -rf package-temp
-
-# Add luci-theme-opentomcat
-clone_retry https://github.com/Leo-Jo-My/luci-theme-opentomcat.git theme-temp/luci-theme-opentomcat
-rm -rf theme-temp/luci-theme-opentomcat/LICENSE
-rm -rf theme-temp/luci-theme-opentomcat/README.md
-mv -f theme-temp/luci-theme-opentomcat package/lean/
-rm -rf theme-temp
-
-# Add luci-app-amlogic
+# luci-app-amlogic：main 分支为 JS 版 LuCI 适配（对应 OpenWrt 25.12 新版 LuCI）
 clone_retry https://github.com/ophub/luci-app-amlogic.git package-temp/luci-app-amlogic
-mv -f package-temp/luci-app-amlogic/luci-app-amlogic package/lean/
+mv -f package-temp/luci-app-amlogic/luci-app-amlogic package/
 rm -rf package-temp
 
-# Set default LAN IP
+# 默认 LAN IP（N1 旁路由 192.168.5.3）
 DEFAULT_IP="${DEFAULT_IP:-192.168.5.3}"
 sed -i "s/192.168.1.1/${DEFAULT_IP}/g" package/base-files/files/bin/config_generate
