@@ -247,12 +247,13 @@ jobs:
       if: success() && steps.organize.outputs.status == 'success'
       uses: ncipollo/release-action@v1
       with:
-        name: ${{ env.DATE }} ❤️ | N1-OpenWrt 25.12 测试编译打包
+        name: ${{ env.DATE }} ❤️ | N1-OpenWrt 25.12 自动编译打包
         artifactErrorsFailBuild: true
         tag: ${{ env.tag_name }}
         commit: ${{ github.sha }}
         token: ${{ secrets.actions_release || github.token }}
-        prerelease: true
+        # main 出正式 Latest Release（luci-app-amlogic 在线更新只认正式版）；分支跑仍为 prerelease
+        prerelease: ${{ github.ref != 'refs/heads/main' }}
         body: |
           编译使用版本:
           ${{ env.useVersionInfo }}
