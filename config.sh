@@ -19,6 +19,8 @@ CONFIG_TARGET_IMAGES_GZIP=y
 # LuCI（25.12 为 JS 版 LuCI，默认主题 bootstrap）
 CONFIG_PACKAGE_luci=y
 CONFIG_PACKAGE_luci-compat=y
+# 25.12 的 luci-i18n-* 是 HIDDEN 包，DEFAULT 绑定 LUCI_LANG_<lang>；只写 PACKAGE_* 会被 defconfig 丢弃
+CONFIG_LUCI_LANG_zh_Hans=y
 CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
 CONFIG_PACKAGE_luci-app-firewall=y
 CONFIG_PACKAGE_luci-app-amlogic=y

@@ -146,9 +146,18 @@ jobs:
           echo "::error::Expected armsr/armv8 generic target after defconfig"
           exit 1
         fi
+        if ! grep -Fxq 'CONFIG_LUCI_LANG_zh_Hans=y' .config; then
+          echo "::error::LuCI Simplified Chinese language (LUCI_LANG_zh_Hans) was dropped by defconfig"
+          exit 1
+        fi
         for package in luci-app-amlogic luci-i18n-base-zh-cn nftables-json ip-full tailscale; do
+          if ! grep -q "^config PACKAGE_${package}$" tmp/.config-package.in; then
+            echo "::error::Unknown package symbol after defconfig: $package"
+            exit 1
+          fi
           if ! grep -Fxq "CONFIG_PACKAGE_${package}=y" .config; then
             echo "::error::Required package missing after defconfig: $package"
+            grep -E "^config PACKAGE_${package}[a-z_-]*$" tmp/.config-package.in || true
             exit 1
           fi
         done
