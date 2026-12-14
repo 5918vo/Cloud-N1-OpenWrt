@@ -1,0 +1,11 @@
+# 境外/代理域名种子表（占位）。
+# update-rules-and-sub.sh --rules-only 会下载 Loyalsoldier gfw.txt 全量替换。
+google.com
+youtube.com
+twitter.com
+github.com
+githubusercontent.com
+openai.com
+chatgpt.com
+anthropic.com
+claude.ai

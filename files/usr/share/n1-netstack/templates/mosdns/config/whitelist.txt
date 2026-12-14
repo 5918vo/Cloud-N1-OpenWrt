@@ -1,0 +1,5 @@
+# 白名单：命中的域名即使出现在 anti-AD 拦截表中也不拦截。
+# 微信登录/更新相关（anti-AD 误拦会导致王者荣耀等微信登录游戏检查更新卡住）
+apd-pcdnwxlogin.teg.tencent-cloud.net
+apd-pcdnwxnat.teg.tencent-cloud.net
+apd-pcdnwxstat.teg.tencent-cloud.net

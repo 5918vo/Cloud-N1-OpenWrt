@@ -1,0 +1,361 @@
+log:
+  level: warn
+  file: /tmp/mosdns.log
+  production: true
+
+plugins:
+  # ===== 拦截/过滤域名集（纯文本本机表；v5.3.4 不支持 geosite.dat）=====
+  - tag: ads
+    type: domain_set
+    args:
+      files:
+        - /mnt/mmcblk2p4/net-stack/mosdns/config/ads.txt
+
+  - tag: whitelist
+    type: domain_set
+    args:
+      files:
+        - /mnt/mmcblk2p4/net-stack/mosdns/config/whitelist.txt
+
+  - tag: blacklist
+    type: domain_set
+    args:
+      files:
+        - /mnt/mmcblk2p4/net-stack/mosdns/config/blacklist.txt
+
+  - tag: blocked_domains
+    type: domain_set
+    args:
+      sets:
+        - ads
+        - blacklist
+
+  # ===== Apple 国内直连 CDN 域名集（内联 exps，兼容 supervisor-win / dashboard manage.ts / Docker 回滚）=====
+  # 2026-12-13：修复 iOS App Store 下载与系统更新落入 resolve_global 返回海外 IP（17.253.85.x / 23.197.x / 151.101.x）问题；
+  # 精准覆盖 App Store / 系统更新 / 静态媒体 / 国内直连服务，不涵盖 apple.com / icloud.com 全域，
+  # 保留 mask.icloud.com、apple-relay.*、apple-dns.net、smoot.apple.com 等继续走 resolve_global。
+  - tag: cn_apple_cdn
+    type: domain_set
+    args:
+      exps:
+        - itunes.apple.com
+        - apps.apple.com
+        - appstore.com
+        - mzstatic.com
+        - cdn-apple.com
+        - aaplimg.com
+        - cdn.apple.com
+        - phobos.apple.com
+        - itunes-apple.com.akadns.net
+        - mzstatic.com.akadns.net
+        - apple.com.akadns.net
+        - appldnld.apple.com
+        - swcdn.apple.com
+        - swdist.apple.com
+        - swcatalog.apple.com
+        - swscan.apple.com
+        - mesu.apple.com
+        - gdmf.apple.com
+        - ocsp.apple.com
+        - ocsp2.apple.com
+        - valid.apple.com
+        - configuration.apple.com
+        - cl3.apple.com
+        - init-p01md.apple.com
+        - iphone-ld.apple.com
+        - store.apple.com
+        - images.apple.com
+        - www.apple.com
+        - xp.apple.com
+        - gs-loc-cn.apple.com
+        - ls.apple.com
+        - ess.apple.com
+        - gc.apple.com
+        - icloud.com.cn
+        - icloud-content.com
+        - cdn-cn1.apple-mapkit.com
+        - cdn-cn2.apple-mapkit.com
+        - cdn-cn3.apple-mapkit.com
+        - cdn-cn4.apple-mapkit.com
+
+  # ===== 跨国大厂国内直连 CDN 域名集（Steam / Microsoft / NVIDIA，内联 exps 零额外 /mnt/mmcblk2p4/net-stack/mosdns/config/ 文件依赖）=====
+  # 2026-12-13：补齐 Steam 游戏下载、Windows Update/Store/Office 及 NVIDIA 驱动国内高速 CDN，挂载到 cn 快路径。
+  - tag: cn_global_cdn
+    type: domain_set
+    args:
+      exps:
+        # Steam 国内下载 CDN
+        - steamcontent.com
+        - dl.steam.clngaa.com
+        - dl.steam.ksyna.com
+        - st.dl.eccdnx.com
+        - st.dl.bscstorage.net
+        - st.dl.pinyuncloud.com
+        - xz.pphimalayanrt.com
+        - steamserver.net
+        - wmsjsteam.com
+        - cdn.mileweb.cs.steampowered.com.8686c.com
+        # Microsoft Windows Update / Store / Office / 连通性检测
+        - windowsupdate.com
+        - update.microsoft.com
+        - dl.delivery.mp.microsoft.com
+        - tlu.dl.delivery.mp.microsoft.com
+        - delivery.mp.microsoft.com
+        - download.microsoft.com
+        - download.windowsupdate.com
+        - officecdn.microsoft.com
+        - officecdn.microsoft.com.edgesuite.net
+        - officecdnmac.microsoft.com
+        - msftconnecttest.com
+        - msftncsi.com
+        - storeedgefd.dsx.mp.microsoft.com
+        # NVIDIA 驱动下载 CDN
+        - download.nvidia.com
+        - cn.download.nvidia.com
+
+  # ===== 国内域名表（pmkol/easymosdns china_domain_list.txt + Apple/跨国大厂国内 CDN 集）=====
+  - tag: cn
+    type: domain_set
+    args:
+      files:
+        - /mnt/mmcblk2p4/net-stack/mosdns/config/china_domain_list.txt
+      sets:
+        - cn_apple_cdn
+        - cn_global_cdn
+
+  # ===== 中国大陆 IPv4+IPv6 CIDR 表（Loyalsoldier/geoip cn.txt，放 /data/rules 兼容 4 文件候选校验）=====
+  - tag: cn_ip
+    type: ip_set
+    args:
+      files:
+        - /mnt/mmcblk2p4/net-stack/mosdns/rules/china_ip_list.txt
+
+  # ===== 已知境外/代理域名集（Loyalsoldier/v2ray-rules-dat gfw.txt + 常用海外开发/AI/iCloud Relay 补充）=====
+  - tag: gfw
+    type: domain_set
+    args:
+      files:
+        - /mnt/mmcblk2p4/net-stack/mosdns/rules/gfw_domains.txt
+      exps:
+        - mask.icloud.com
+        - mask-h2.icloud.com
+        - apple-relay.cloudflare.com
+        - apple-relay.fastly-edge.com
+        - apple-dns.net
+        - smoot.apple.com
+        - openai.com
+        - chatgpt.com
+        - oaistatic.com
+        - oaiusercontent.com
+        - anthropic.com
+        - claude.ai
+        - googleapis.com
+        - github.com
+        - githubusercontent.com
+        - githubassets.com
+
+  # ===== 本地双缓存（国内 30 分钟惰性 + 境外 24 小时惰性，均持久化到 /data）=====
+  - tag: cache_cn
+    type: cache
+    args:
+      size: 8192
+      lazy_cache_ttl: 1800
+      dump_file: /mnt/mmcblk2p4/net-stack/mosdns/cache/cache_cn.dump
+      dump_interval: 3600
+
+  - tag: cache_global
+    type: cache
+    args:
+      size: 8192
+      lazy_cache_ttl: 86400
+      dump_file: /mnt/mmcblk2p4/net-stack/mosdns/cache/cache_global.dump
+      dump_interval: 3600
+
+  - tag: cache_fallback
+    type: cache
+    args:
+      size: 4096
+      lazy_cache_ttl: 1800
+      dump_file: /mnt/mmcblk2p4/net-stack/mosdns/cache/cache_fallback.dump
+      dump_interval: 3600
+
+  # ===== 国内上游：阿里双 IP DoH（443 端口 HTTP/2 复用，并发二选一，零 bootstrap 依赖）=====
+  # 2026-12-11：明文 UDP/TCP 53 出向会被宿主 Clash Verge TUN (dns-hijack) 劫持返回
+  # 28.0.0.x / 2001:2::x fake-ip；严禁改回明文 UDP 53。
+  # 2026-12-13：压测确认 tls://1.12.12.12 (DoT) 频繁 EOF、https://1.12.12.12/dns-query (DoH) 并发 429 限流、
+  # tls://223.5.5.5 (DoT pipeline) 静默长连接偶发 5s 超时；改用阿里双 IP DoH（223.5.5.5 + 223.6.6.6），
+  # 120 次冷/并发+静默复用 0 EOF / 0 超时 / 0 告警，p50 ~20ms，100% 返回广东移动真实 CDN IP。
+  - tag: remote_cn
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: https://223.5.5.5/dns-query
+          idle_timeout: 20
+        - addr: https://223.6.6.6/dns-query
+          idle_timeout: 20
+
+  # ===== 境外上游：Cloudflare DoH，经 N1 本地 mihomo SOCKS5 代理 =====
+  - tag: remote_global
+    type: forward
+    args:
+      concurrent: 2
+      socks5: "127.0.0.1:7890"
+      upstreams:
+        - addr: https://cloudflare-dns.com/dns-query
+        - addr: https://1.1.1.1/dns-query
+
+  # ===== 主流程 =====
+  # 语义说明（沿用 2026-10-03 修复结论）：
+  #  1) `reject` 只写回响应、不终止链；`cache` 命中后也仍会继续往后跑。
+  #     所以每个可能已产生响应的节点后面都补 `has_resp -> accept` 短路。
+  #  2) `query_summary` 是「递归动作」：写在链首会包住后面所有节点，
+  #     在链尾统一打点，因此 QUERY 永远是每条请求的最后一行日志；
+  #     BLOCKED / CACHE_HIT / CN / GLOBAL 是分类标记。
+  # 产物 /data/queries.jsonl 为结构化 JSON，供面板（mosdns-dashboard）消费。
+  - tag: resolve_cn
+    type: sequence
+    args:
+      - exec: $cache_cn
+      - matches:
+          - has_resp
+        exec: query_summary CACHE_HIT
+      - matches:
+          - has_resp
+        exec: accept
+      - exec: query_summary CN
+      # 2026-12-13：upos-sz-estgoss.bilivideo.com 无 ECS 时 223.5.5.5 偶发返回浙江电信(60.188.12.19)，
+      # 仅对该域附带广东移动 ECS(120.233.0.0/16)，确保 100% 命中广东/中国移动 IPv4 且对其他域零副作用。
+      - matches:
+          - qname full:upos-sz-estgoss.bilivideo.com
+        exec: ecs 120.233.0.0/16
+      - exec: $remote_cn
+      - matches:
+          - has_resp
+          - rcode 0
+        exec: ttl 60-3600
+      - matches:
+          - has_resp
+        exec: accept
+      # 国内 DoH 失败时兜底走境外
+      - exec: query_summary GLOBAL
+      - exec: $remote_global
+      - matches:
+          - has_resp
+          - rcode 0
+        exec: ttl 60-3600
+
+  - tag: resolve_global
+    type: sequence
+    args:
+      - exec: $cache_global
+      - matches:
+          - has_resp
+        exec: query_summary CACHE_HIT
+      - matches:
+          - has_resp
+        exec: accept
+      - exec: query_summary GLOBAL
+      - exec: $remote_global
+      - matches:
+          - has_resp
+          - rcode 0
+        exec: ttl 60-3600
+      - matches:
+          - has_resp
+        exec: accept
+
+  # ===== 未知域名兜底分流：先问国内上游，命中中国大陆 IP 段即走 CN 并缓存；否则丢弃并切境外 =====
+  - tag: resolve_fallback
+    type: sequence
+    args:
+      - exec: $cache_fallback
+      - matches:
+          - has_resp
+        exec: query_summary CACHE_HIT
+      - matches:
+          - has_resp
+        exec: accept
+      - exec: $remote_cn
+      - matches:
+          - has_resp
+          - resp_ip $cn_ip
+        exec: query_summary CN
+      - matches:
+          - has_resp
+          - resp_ip $cn_ip
+          - rcode 0
+        exec: ttl 60-3600
+      - matches:
+          - has_resp
+          - resp_ip $cn_ip
+        exec: accept
+      - exec: drop_resp
+      - exec: query_summary GLOBAL
+      - exec: $remote_global
+      - matches:
+          - has_resp
+          - rcode 0
+        exec: ttl 60-3600
+
+  - tag: main
+    type: sequence
+    args:
+      - exec: query_summary QUERY
+      - matches:
+          - '!qname $whitelist'
+          - qname $blocked_domains
+        exec: query_summary BLOCKED
+      - matches:
+          - '!qname $whitelist'
+          - qname $blocked_domains
+        exec: reject 3
+      - matches:
+          - has_resp
+        exec: accept
+      # 2026-12-13：B 站视频 CDN（bilivideo.com）IPv6 大包 12% 丢包且偶发跨网联通(2408:)，
+      # 精准过滤 bilivideo.com 的 AAAA 查询（返回空 NOERROR，不破坏 A 记录），强制走 0% 丢包广东移动 IPv4；
+      # 全屋其他域名（含 www.bilibili.com）IPv6 保持不受影响。
+      - matches:
+          - qtype 28
+          - qname bilivideo.com
+        exec: reject 0
+      - matches:
+          - has_resp
+        exec: accept
+      # 1. 国内快路径（china_domain_list + cn_apple_cdn + cn_global_cdn）-> 国内缓存（30 分钟惰性）与国内 DoH
+      - matches:
+          - qname $cn
+        exec: goto resolve_cn
+      # 2. 已知境外/代理快路径（gfw_domains + 常用海外开发/AI/iCloud Relay）-> 境外缓存（24 小时惰性）与境外 DoH
+      # 2026-12-13：对 $gfw 境外域名屏蔽 AAAA（返回空 NOERROR），防终端 IPv6 直连绕过 IPv4-only tproxy；
+      # 位于 qname $cn 之后，确保不误伤国内 IPv6。
+      - matches:
+          - qtype 28
+          - qname $gfw
+        exec: reject 0
+      - matches:
+          - has_resp
+        exec: accept
+      - matches:
+          - qname $gfw
+        exec: goto resolve_global
+      # 3. 未知域名兜底 -> 先查国内 DoH，命中 cn_ip 直接走 CN，否则 drop_resp 切境外 DoH
+      - exec: goto resolve_fallback
+
+  # ===== 入站服务端（监听容器内 53）=====
+  - tag: udp_server
+    type: udp_server
+    args:
+      entry: main
+      listen: 0.0.0.0:53
+
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      entry: main
+      listen: 0.0.0.0:53
+
+# 内置 API：/metrics（Prometheus）+ /debug/pprof。仅本机映射，供面板读取缓存指标。
+api:
+  http: 0.0.0.0:9090

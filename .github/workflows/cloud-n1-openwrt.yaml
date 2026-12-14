@@ -83,6 +83,24 @@ jobs:
       with:
         ref: ${{ github.sha }}
 
+    - name: Validate bundled shell scripts
+      run: |
+        set -euo pipefail
+        if [[ ! -d files ]]; then
+          echo "No files/ overlay present; skipping"
+          exit 0
+        fi
+        fail=0
+        while IFS= read -r f; do
+          if ! sh -n "$f"; then
+            echo "::error::shell syntax error in $f"
+            fail=1
+          fi
+        done < <(find files -type f \( -name '*.sh' -o -path '*/init.d/*' \))
+        if [[ "$fail" -ne 0 ]]; then
+          exit 1
+        fi
+
     - name: Disk space
       run: |
            echo "Free space:"
@@ -161,7 +179,7 @@ jobs:
           echo "::error::Expected armsr/armv8 generic target after defconfig"
           exit 1
         fi
-        for package in luci-app-adguardhome luci-app-amlogic luci-theme-opentomcat; do
+        for package in luci-app-amlogic luci-theme-opentomcat; do
           if ! grep -Fxq "CONFIG_PACKAGE_${package}=y" .config; then
             echo "::error::Required package missing after defconfig: $package"
             exit 1

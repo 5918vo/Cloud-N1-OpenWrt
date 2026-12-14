@@ -1,0 +1,10 @@
+# 中国大陆 IP CIDR 种子表（占位）。
+# update-rules-and-sub.sh --rules-only 会下载 Loyalsoldier geoip cn.txt 全量替换，并重载 n1-tproxy。
+1.0.1.0/24
+1.0.2.0/23
+1.0.8.0/21
+14.0.0.0/8
+58.14.0.0/15
+120.233.0.0/16
+240e::/20
+2409::/16

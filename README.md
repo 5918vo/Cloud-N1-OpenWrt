@@ -21,11 +21,22 @@
 <details>
 <summary>额外启用的插件和主题</summary>
 
+- `luci-theme-opentomcat`
+- `luci-app-amlogic`（在线更新/固件升级）
+- `tailscale`
+
+</details>
+
+<details>
+<summary>已禁用的重型组件</summary>
+
+- `docker` / `dockerd` / `containerd` / `runc` / `tini`
 - `luci-app-docker`
 - `luci-app-dockerman`
-- `luci-theme-opentomcat`
 - `luci-app-adguardhome`
-- `luci-app-amlogic`
+- `luci-app-vsftpd` / `vsftpd-alt`
+- `ttyd`
+- `aliyundrive-webdav`
 
 </details>
 
@@ -70,6 +81,26 @@
 - `luci-app-vsftpd`
 
 </details>
+
+## 旁路由与在线更新（net-stack）
+
+固件内置一套「黄金混合模式」旁路由默认值，编译即以 `files/` 覆盖到镜像：
+
+- **网络**：LAN 静态 `192.168.5.3/24`，网关/DNS `192.168.5.1`；关闭 DHCPv4/DHCPv6/RA、
+  dnsmasq 不占 53 端口，`lan` 区 `masq=1`，关闭 flow offloading。
+- **在线更新**：`luci-app-amlogic` 预置固件源为本仓库（`5918vo/Cloud-N1-OpenWrt`，
+  `*.img.gz`，内核取 `ophub/kernel`），可在 LuCI 里直接检查/更新。
+- **DNS/代理栈**：`/usr/share/n1-netstack/` 提供 mosdns（三段式分流 + 国内/境外 DoH）、
+  mihomo（mixed-port 7890 / tproxy 7893）、n1-tproxy（`table ip n1_tproxy`）与每周自动
+  更新脚本模板。首次开机由 `/etc/init.d/n1-netstack` 幂等安装到持久化分区
+  `/mnt/mmcblk2p4/net-stack/`，详见 [files/usr/share/n1-netstack/README.md](files/usr/share/n1-netstack/README.md)。
+- **所需内核/软件包**：`kmod-nft-tproxy`、`kmod-nft-socket`、`ip-full`、`nftables-json`、
+  `curl`、`ca-bundle`、`ca-certificates`、`tailscale`、`kmod-tun`。
+- **凭据不入库**：订阅 URL、`9095` API 密钥、Tailscale/SSH/Wi-Fi 凭据都不进仓库；
+  `header.yaml` 仅保留 `__API_SECRET__` 占位，设备首次开机时生成随机密钥。
+- **立即可用**：放好 aarch64 的 `mihomo`/`mosdns` 二进制（或用
+  `/usr/share/n1-netstack/install-binaries.sh` 下载），写入 `mihomo/.sub-url` 后执行
+  `update-rules-and-sub.sh --all`。
 
 ## 界面预览
 
