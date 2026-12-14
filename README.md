@@ -128,7 +128,18 @@ chmod +x /mnt/mmcblk2p4/model-gateway/bin/magpie
 - 密钥都在持久化分区、权限 `600`：`.web-key`（控制台登录，首次启动自动生成 32 位十六进制）、`.gateway-key`（客户端调用；用 `magpie gateway-key add <名字>` 生成后自行保存）。
 - 日志在 `/tmp/magpie.log`（启动横幅里的 `?k=` 链接会在 25 秒后擦除，避免密钥进日志）。
 - 二进制缺失时服务优雅跳过，不报错。防火墙沿用 `lan` 与 `tailscale0` 放行、`wan` 拒绝。
-- ⚠️ 映射到公网必须加 Cloudflare Access 或等效强鉴权，否则等于把管理台暴露出去。
+- 出网代理：启动脚本已注入 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY=http://127.0.0.1:7890`，`NO_PROXY` 含回环、`192.168.5.0/24`、`172.16.0.0/12` 与 `.5918vo.cloud`。不设代理时订阅与插件下载会静默卡住（N1 直连境外 000、经 7890 才通）。
+- 插件 provider（workbuddy / workbuddy-ai 等）还要两步：① **Bun 运行时**——OpenWrt 是 musl，必须用 `bun-linux-aarch64-musl`（glibc 版报 `libdl.so.2` 缺失），解开后放到 `.../config/magpie/runtimes/bun/<版本>/magpie-bun` 并 `chmod 755`（版本号看日志 `downloading Bun <版本>`；启动脚本检测到该文件会自动设 `MAGPIE_BUN`）；② 执行一次 `magpie plugin add workbuddy`，否则 `magpie plugin list` 显示 No plugins，`/v1/models` 里不会出现 `workbuddy/*`。
+- ⚠️ 不映射到公网时必须加 Cloudflare Access 或等效强鉴权，否则等于把管理台暴露出去。
+
+### magpie 自动更新（可选，推荐）
+
+`files/usr/share/n1-netstack/scripts/update-magpie.sh`（现网部署到 `/mnt/mmcblk2p4/model-gateway/scripts/update-magpie.sh`，cron 每周日 05:00）从 `yetone/magpie-releases` 拉最新 `magpie-cli-linux-arm64`：
+
+- 优先走本机 mihomo `http://127.0.0.1:7890`，不通自动降级直连；`--check` 只比对版本（零下载零重启），`--force` 可同版演练整条链路。
+- 校验体积（>50 MB）、ELF 头、`--version` 含目标版本；备份当前二进制为 `bin/magpie.prev`（只留 1 份）后 `mv` 原子切换。
+- 重启后最多轮询 15 秒探活（3425 返回 200 且 3430 返回 200/401）；失败自动恢复 `magpie.prev` 并再重启，记录 `[ROLLBACK]`、退出码非 0。
+- 锁与日志都在 `/tmp`（`n1-magpie-update.lock`、`magpie-update.log` 600，超 200 行截断留 100 行），不写 eMMC、不打印任何 key。
 
 ## Cloudflare Tunnel（cloudflared）
 
@@ -141,7 +152,8 @@ chmod 600 /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
 /etc/init.d/cloudflared enable && /etc/init.d/cloudflared restart
 ```
 
-- Token 以 `TUNNEL_TOKEN` 环境变量传入，不出现在 `ps` 命令行；Token 缺失或为空时服务安静退出，不报错也不反复重启。
+- 两种凭据模式任选：① 本地凭据（`cloudflared tunnel create` 生成）：`/mnt/mmcblk2p4/net-stack/cloudflared/config.yml` + 其 `credentials-file` 指向的证书（均 `600`，目录 `700`）；② 远程托管 Token：上述 `.tunnel-token`。`config.yml` 存在时优先本地凭据模式，否则回退 Token 模式。
+- Token 以 `TUNNEL_TOKEN` 环境变量传入，不出现在 `ps` 命令行；凭据缺失时服务安静退出，不报错也不反复重启。
 - 日志在 `/tmp/cloudflared.log`；连上 Tunnel 后可用 `logread -e cloudflared` 或该日志确认。
 - ⚠️ 把内网服务映射到公网时务必加 Cloudflare Access 或等效强鉴权，否则等于直接暴露。
 - ⚠️ 升级 `cloudflared` 包会覆盖 `/etc/init.d/cloudflared`，升级后需要把本仓库模板放回（或改回用 `/etc/config/cloudflared` 的 token 选项）。

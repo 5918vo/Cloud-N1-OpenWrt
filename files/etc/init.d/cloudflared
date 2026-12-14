@@ -1,40 +1,70 @@
 #!/bin/sh /etc/rc.common
 # Cloudflare Tunnel（cloudflared）
 #
-# Tunnel Token 在持久化分区，不写进固件；以 TUNNEL_TOKEN 环境变量传给进程
-# （不会出现在 ps 的命令行里）。日志写 /tmp，减少 eMMC 写入。
+# 两种运行方式，按可用性自动选择：
+#   1) 本地凭据模式（优先）：$CF_DIR/config.yml 存在，且其中的 credentials-file 指向的文件存在。
+#      config.yml 里可以挂多个 hostname / 多个 ingress 规则，适合自建一条独立隧道。
+#   2) Tunnel Token 模式（回退）：$CF_DIR/.tunnel-token 非空时，以 TUNNEL_TOKEN 环境变量传进程
+#      （不会出现在 ps 的命令行里）。
+#
+# 凭据都放持久化分区，不写进固件；日志写 /tmp，减少 eMMC 写入。
 #
 # 首次启用：
-#   printf '%s' '<你的 Tunnel Token>' > /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
-#   chmod 600 /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
-#   /etc/init.d/cloudflared enable && /etc/init.d/cloudflared restart
+#   Token 模式：
+#     printf '%s' '<你的 Tunnel Token>' > /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+#     chmod 600 /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+#   本地凭据模式：
+#     把 credentials.json 与 config.yml 放进 /mnt/mmcblk2p4/net-stack/cloudflared/（目录 700、文件 600），
+#     config.yml 里写 tunnel / credentials-file / protocol / ingress。
+#   两种方式都要：
+#     /etc/init.d/cloudflared enable && /etc/init.d/cloudflared restart
 #
-# Token 缺失或为空时服务安静退出（不报错、不重启），补上后 restart 即可。
+# 凭据缺失或为空时服务安静退出（不报错、不重启），补上后 restart 即可。
 
 USE_PROCD=1
 START=99
 STOP=10
 
-TOKEN_FILE=/mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+CF_DIR=/mnt/mmcblk2p4/net-stack/cloudflared
+CF_CONFIG="$CF_DIR/config.yml"
+TOKEN_FILE="$CF_DIR/.tunnel-token"
 LOG=/tmp/cloudflared.log
 PROG=/usr/bin/cloudflared
 
+# 从 config.yml 里取 credentials-file 的值（去掉首尾引号）。
+config_credentials() {
+	sed -n 's/^[[:space:]]*credentials-file:[[:space:]]*//p' "$CF_CONFIG" 2>/dev/null \
+		| head -n 1 \
+		| sed "s/^[\"']//; s/[\"']\$//"
+}
+
 start_service() {
-	if [ ! -s "$TOKEN_FILE" ]; then
-		logger -t cloudflared "no token at $TOKEN_FILE, service skipped"
-		return 0
-	fi
 	[ -x "$PROG" ] || {
 		logger -t cloudflared "$PROG missing, service skipped"
 		return 0
 	}
+	: > "$LOG"
+	chmod 600 "$LOG"
+
+	creds=""
+	[ -s "$CF_CONFIG" ] && creds="$(config_credentials)"
+	if [ -n "$creds" ] && [ -s "$creds" ]; then
+		procd_open_instance
+		procd_set_param command /bin/sh -c "exec $PROG --config $CF_CONFIG --no-autoupdate --protocol http2 tunnel run >>$LOG 2>&1"
+		procd_set_param respawn 3600 5 5
+		procd_close_instance
+		return 0
+	fi
+
+	if [ ! -s "$TOKEN_FILE" ]; then
+		logger -t cloudflared "no tunnel credentials in $CF_DIR, service skipped"
+		return 0
+	fi
 	token="$(tr -d ' \t\r\n' < "$TOKEN_FILE")"
 	[ -n "$token" ] || {
 		logger -t cloudflared "empty token, service skipped"
 		return 0
 	}
-	: > "$LOG"
-	chmod 600 "$LOG"
 	procd_open_instance
 	procd_set_param command /bin/sh -c "exec $PROG tunnel --no-autoupdate run >>$LOG 2>&1"
 	procd_set_param env TUNNEL_TOKEN="$token"
