@@ -7,11 +7,11 @@
  * 严格脱敏：订阅 URL 只写不回显；.api-secret 仅在后端使用，前端永不接触。
  */
 
-function delayClass(d) {
-	if (!d || d <= 0) return 'n1-muted';
-	if (d < 150) return 'n1-delay-ok';
-	if (d < 400) return 'n1-delay-mid';
-	return 'n1-delay-bad';
+function delayMeta(d) {
+	if (!d || d <= 0) return { cls: 'n1-muted', text: '未测速' };
+	if (d < 150) return { cls: 'n1-delay-ok', text: d + ' ms（快）' };
+	if (d < 400) return { cls: 'n1-delay-mid', text: d + ' ms（中）' };
+	return { cls: 'n1-delay-bad', text: d + ' ms（慢）' };
 }
 
 return view.extend({
@@ -23,9 +23,12 @@ return view.extend({
 		return n1api.call('proxy-info');
 	},
 
-	reloadData: function() {
+	reloadData: function(showSpin) {
 		var self = this;
+		var iconEl = this.refs.refreshIcon;
+		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
 		return n1api.call('proxy-info').then(function(d) {
+			if (iconEl) iconEl.classList.remove('n1-spin');
 			self.data = d;
 			self.populate();
 			return d;
@@ -35,7 +38,7 @@ return view.extend({
 	populate: function() {
 		var d = this.data || {};
 		if (!d.ok) {
-			n1api.toast('加载代理信息失败：' + (d.message || '未知错误'), 'danger');
+			n1api.toast('无法加载代理状态：' + (d.message || '请检查 mihomo 服务并重试'), 'danger');
 			return;
 		}
 
@@ -68,8 +71,8 @@ return view.extend({
 		var tp = d.tproxy || {};
 		this.refs.tpEnabled.checked = !!tp.enabled;
 		this.refs.tpBadge.textContent = tp.nft_active ? 'nft 表已激活' : 'nft 表未加载';
-		this.refs.tpBadge.className = tp.nft_active ? 'label success' : 'label warning';
-		this.refs.tpChinaCount.textContent = '国内直连 IP 段：' + (tp.china_ip_count || 0) + ' 条';
+		this.refs.tpBadge.className = tp.nft_active ? 'n1-pill ok' : 'n1-pill warn';
+		this.refs.tpChinaCount.textContent = '国内直连段：' + n1api.fmtNum(tp.china_ip_count || 0) + ' 条';
 		this.refs.tpMode.value = tp.mode || 'blacklist';
 		this.refs.tpBypassIps.value = (tp.bypass_ips || []).join('\n');
 		this.refs.tpBypassMacs.value = (tp.bypass_macs || []).join('\n');
@@ -91,21 +94,33 @@ return view.extend({
 		this.refs.nodeGrid.innerHTML = '';
 
 		if (!groups.length) {
-			this.refs.groupMeta.textContent = '未获取到 mihomo 策略组（请检查 mihomo 是否运行及 9095 API 是否正常）';
+			this.refs.groupMeta.textContent = '';
+			this.refs.nodeGrid.appendChild(n1api.emptyState({
+				icon: 'shield',
+				title: '未获取到 mihomo 策略组',
+				desc: '请确认 mihomo 正在运行且 9095 控制接口可访问，随后刷新节点列表。',
+				action: E('button', {
+					'type': 'button',
+					'class': 'n1-btn has-icon',
+					'click': function() { self.reloadData(true); }
+				}, [ n1api.icon('refresh', 14), '重新读取节点' ])
+			}));
 			return;
 		}
 
 		var activeGroup = null;
 		groups.forEach(function(g) {
-			if (g.name === self.selectedGroup) activeGroup = g;
+			var isSel = (g.name === self.selectedGroup);
+			if (isSel) activeGroup = g;
 			var btn = E('button', {
 				'type': 'button',
-				'class': (g.name === self.selectedGroup) ? 'btn cbi-button cbi-button-action' : 'btn cbi-button',
+				'class': 'n1-seg-btn' + (isSel ? ' is-active' : ''),
+				'aria-pressed': isSel ? 'true' : 'false',
 				'click': function() {
 					self.selectedGroup = g.name;
 					self.renderGroups(groups);
 				}
-			}, g.name + ' (' + (g.now || '—') + ')');
+			}, g.name + ' · ' + (g.now || '—'));
 			self.refs.groupPills.appendChild(btn);
 		});
 
@@ -117,36 +132,47 @@ return view.extend({
 
 		(activeGroup.all || []).forEach(function(node) {
 			var isNow = (node.name === activeGroup.now);
-			var delayEl = E('span', { 'class': 'n1-mono ' + delayClass(node.delay) },
-				node.delay > 0 ? (node.delay + ' ms') : '—');
+			var dm = delayMeta(node.delay);
+			var delayEl = E('span', { 'class': 'n1-mono ' + dm.cls }, dm.text);
+
 			var pingBtn = E('button', {
 				'type': 'button',
-				'class': 'btn cbi-button',
-				'style': 'padding:2px 6px;font-size:82%',
-				'click': function(ev) {
-					ev.stopPropagation();
+				'class': 'n1-btn n1-btn-sm',
+				'aria-label': '测试节点 ' + node.name + ' 延迟',
+				'click': function() {
 					pingBtn.disabled = true;
+					delayEl.className = 'n1-mono n1-muted';
 					delayEl.textContent = '测速中…';
 					n1api.callJson('proxy-delay', { name: node.name, type: 'node' }).then(function(res) {
 						pingBtn.disabled = false;
 						var d = (res.delays && res.delays[node.name]) || 0;
 						node.delay = d;
-						delayEl.className = 'n1-mono ' + delayClass(d);
-						delayEl.textContent = d > 0 ? (d + ' ms') : '超时';
+						if (d > 0) {
+							var m = delayMeta(d);
+							delayEl.className = 'n1-mono ' + m.cls;
+							delayEl.textContent = m.text;
+						}
+						else {
+							delayEl.className = 'n1-mono n1-delay-bad';
+							delayEl.textContent = '超时';
+						}
 					});
 				}
 			}, '测速');
 
-			var card = E('div', {
-				'class': 'n1-node-card' + (isNow ? ' active' : ''),
+			var selectBtn = E('button', {
+				'type': 'button',
+				'class': 'n1-node-select',
+				'aria-pressed': isNow ? 'true' : 'false',
+				'aria-label': '切换策略组 ' + activeGroup.name + ' 到节点 ' + node.name + (isNow ? '（当前已选中）' : ''),
 				'click': function() {
 					if (activeGroup.type !== 'Selector') {
-						n1api.toast('当前策略组类型为 ' + activeGroup.type + '，仅 Selector 类型支持手动切换节点', 'warning');
+						n1api.toast('策略组类型为 ' + activeGroup.type + '，仅 Selector 类型支持手动切换节点', 'warning');
 						return;
 					}
 					n1api.callJson('proxy-select', { group: activeGroup.name, node: node.name }).then(function(res) {
-						n1api.toast(res.ok ? (activeGroup.name + ' 已切换至 ' + node.name) : (res.message || '切换失败'),
-							res.ok ? 'info' : 'danger');
+						n1api.toast(res.ok ? (activeGroup.name + ' 已切换至 ' + node.name) : (res.message || '节点切换失败'),
+							res.ok ? 'ok' : 'danger');
 						if (res.ok) {
 							activeGroup.now = node.name;
 							self.renderGroups(groups);
@@ -154,10 +180,15 @@ return view.extend({
 					});
 				}
 			}, [
-				E('div', { 'style': 'font-weight:600;word-break:break-all' }, node.name),
-				E('div', { 'class': 'n1-card-head', 'style': 'margin:0' }, [
-					E('span', { 'class': 'n1-muted' }, node.type || ''),
-					E('span', { 'class': 'n1-badge-gap' }, [ delayEl, pingBtn ])
+				E('span', {}, node.name),
+				isNow ? E('span', { 'class': 'n1-pill info' }, [ n1api.icon('check', 12), '当前' ]) : document.createTextNode('')
+			]);
+
+			var card = E('div', { 'class': 'n1-node-card' + (isNow ? ' is-active' : '') }, [
+				selectBtn,
+				E('div', { 'class': 'n1-node-foot' }, [
+					E('span', { 'class': 'n1-muted' }, node.type || '节点'),
+					E('span', { 'class': 'n1-inline-row' }, [ delayEl, pingBtn ])
 				])
 			]);
 			self.refs.nodeGrid.appendChild(card);
@@ -166,13 +197,14 @@ return view.extend({
 
 	handleGroupDelay: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		if (!this.selectedGroup) return;
-		ev.target.disabled = true;
+		btn.disabled = true;
 		n1api.toast('正在测试策略组「' + this.selectedGroup + '」延迟…', 'info');
 		n1api.callJson('proxy-delay', { name: this.selectedGroup, type: 'group' }).then(function(res) {
-			ev.target.disabled = false;
+			btn.disabled = false;
 			if (!res.ok) {
-				n1api.toast(res.message || '延迟测试失败', 'danger');
+				n1api.toast(res.message || '策略组延迟测试失败，请稍后重试', 'danger');
 				return;
 			}
 			var delays = res.delays || {};
@@ -184,45 +216,54 @@ return view.extend({
 				});
 			});
 			self.renderGroups(groups);
-			n1api.toast('策略组延迟测试完成', 'info');
+			n1api.toast('策略组「' + self.selectedGroup + '」延迟测试完成', 'ok');
 		});
 	},
 
 	handleSaveSub: function(runUpdate, ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var url = this.refs.subWidget.getValue();
 		if (!url) {
-			n1api.toast('请输入新的订阅地址（以 http:// 或 https:// 开头）', 'warning');
+			this.refs.subWidget.input.setAttribute('aria-invalid', 'true');
+			this.refs.subErr.textContent = '请输入以 http:// 或 https:// 开头的新订阅地址';
+			this.refs.subErr.style.display = '';
+			this.refs.subWidget.input.focus();
 			return;
 		}
-		ev.target.disabled = true;
+		this.refs.subWidget.input.removeAttribute('aria-invalid');
+		this.refs.subErr.style.display = 'none';
+
+		btn.disabled = true;
 		n1api.callJson('proxy-save-sub', { sub_url: url, run_update: !!runUpdate }).then(function(res) {
-			ev.target.disabled = false;
+			btn.disabled = false;
 			self.refs.subWidget.clear();
 			if (res.log_tail) {
 				self.refs.subLog.style.display = '';
 				self.refs.subLog.textContent = res.log_tail;
 			}
-			n1api.toast(res.message || (res.ok ? '操作完成' : '失败'), res.ok ? 'info' : 'danger');
-			return self.reloadData();
+			n1api.toast(res.message || (res.ok ? '订阅地址已更新' : '保存失败，请检查地址格式'), res.ok ? 'ok' : 'danger');
+			return self.reloadData(false);
 		});
 	},
 
 	handleTestSub: function(ev) {
 		var self = this;
-		ev.target.disabled = true;
+		var btn = ev.currentTarget;
+		btn.disabled = true;
 		this.refs.subLog.style.display = '';
-		this.refs.subLog.textContent = '正在拉取并校验订阅（mihomo -t），请稍候…';
+		this.refs.subLog.textContent = '正在拉取并校验订阅（mihomo -t）…';
 		n1api.call('proxy-test-sub').then(function(res) {
-			ev.target.disabled = false;
+			btn.disabled = false;
 			self.refs.subLog.textContent = res.log_tail || res.message || '';
-			n1api.toast(res.message || (res.ok ? '拉取成功' : '拉取失败'), res.ok ? 'info' : 'danger');
-			if (res.ok) return self.reloadData();
+			n1api.toast(res.message || (res.ok ? '订阅拉取与校验通过' : '订阅拉取失败，请查看下方输出'), res.ok ? 'ok' : 'danger');
+			if (res.ok) return self.reloadData(false);
 		});
 	},
 
 	handleSaveMihomo: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var payload = {
 			mixed_port: parseInt(this.refs.mixedPort.value, 10) || 7890,
 			tproxy_port: parseInt(this.refs.tproxyPort.value, 10) || 7893,
@@ -231,37 +272,45 @@ return view.extend({
 			ipv6: !!this.refs.ipv6.checked,
 			log_level: this.refs.logLevel.value
 		};
-		n1api.confirm('保存 mihomo 核心配置',
-			'将使用 mihomo -t 严格校验拼装后的配置，再留存 .bak 备份并热重载（失败自动回滚）。确认继续？',
-			'校验并保存', 'cbi-button-apply',
+		n1api.confirm(
+			'保存 mihomo 核心参数？',
+			'保存前会执行 mihomo -t 校验拼装后的完整配置，保留 .bak 备份并热重载；失败自动回滚。',
+			'校验并保存',
+			'primary',
 			function() {
-				ev.target.disabled = true;
+				btn.disabled = true;
 				n1api.callJson('proxy-save-mihomo', payload).then(function(res) {
-					ev.target.disabled = false;
-					n1api.toast(res.message || (res.ok ? '已生效' : '失败'), res.ok ? 'info' : 'danger');
-					if (res.ok) return self.reloadData();
+					btn.disabled = false;
+					n1api.toast(res.message || (res.ok ? 'mihomo 参数已生效' : '保存失败，请检查端口与参数'), res.ok ? 'ok' : 'danger');
+					if (res.ok) return self.reloadData(false);
 				});
-			});
+			}
+		);
 	},
 
 	handleSaveHeader: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var content = this.refs.headerYaml.value || '';
-		n1api.confirm('应用原始 header.yaml',
-			'后端会自动补齐本机 .api-secret 并执行 mihomo -t 校验；不通过拒绝生效，重载失败自动回滚。确认继续？',
-			'校验并应用', 'cbi-button-apply',
+		n1api.confirm(
+			'应用原始 header.yaml？',
+			'后端会自动注入本机 .api-secret 并执行 mihomo -t 校验；校验不通过将拒绝写入，重载失败自动回滚。',
+			'校验并应用',
+			'primary',
 			function() {
-				ev.target.disabled = true;
+				btn.disabled = true;
 				n1api.callJson('proxy-save-header', { content: content }).then(function(res) {
-					ev.target.disabled = false;
-					n1api.toast(res.message || (res.ok ? '已生效' : '失败'), res.ok ? 'info' : 'danger');
-					if (res.ok) return self.reloadData();
+					btn.disabled = false;
+					n1api.toast(res.message || (res.ok ? 'header.yaml 已生效' : '校验未通过，未改动现网配置'), res.ok ? 'ok' : 'danger');
+					if (res.ok) return self.reloadData(false);
 				});
-			});
+			}
+		);
 	},
 
 	handleSaveTproxy: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var payload = {
 			enabled: !!this.refs.tpEnabled.checked,
 			mode: this.refs.tpMode.value,
@@ -271,17 +320,20 @@ return view.extend({
 			whitelist_macs: n1api.splitLines(this.refs.tpWhiteMacs.value),
 			custom_direct_cidrs: n1api.splitLines(this.refs.tpDirectCidrs.value)
 		};
-		n1api.confirm('应用 n1-tproxy 透明转发配置',
-			'保存前会运行 nft -c 预检完整规则表，预检不通过绝不改动现网表；应用失败自动回滚。确认保存？',
-			'预检并生效', 'cbi-button-apply',
+		n1api.confirm(
+			'应用 n1-tproxy 透明转发配置？',
+			'应用前会通过 nft -c 预检完整规则表；预检不通过不会修改现网规则，加载失败自动回滚。',
+			'预检并生效',
+			'primary',
 			function() {
-				ev.target.disabled = true;
+				btn.disabled = true;
 				n1api.callJson('proxy-save-tproxy', payload).then(function(res) {
-					ev.target.disabled = false;
-					n1api.toast(res.message || (res.ok ? '已生效' : '失败'), res.ok ? 'info' : 'danger');
-					if (res.ok) return self.reloadData();
+					btn.disabled = false;
+					n1api.toast(res.message || (res.ok ? '透明转发规则已生效' : '预检失败，请检查 IP/MAC/CIDR 格式'), res.ok ? 'ok' : 'danger');
+					if (res.ok) return self.reloadData(false);
 				});
-			});
+			}
+		);
 	},
 
 	render: function(initialData) {
@@ -289,123 +341,180 @@ return view.extend({
 		this.data = initialData || {};
 		this.refs = {};
 
-		this.refs.subWidget = n1api.secretInput({
-			label: '订阅地址',
-			placeholder: '粘贴新订阅 URL（http:// 或 https://，只写不回显）'
-		});
-		this.refs.subLog = E('pre', { 'class': 'n1-log', 'style': 'display:none;max-height:14em;margin-top:8px' }, '');
+		var ids = {
+			sub: n1api.uid('prx-sub'),
+			subErr: n1api.uid('prx-sub-err'),
+			mixed: n1api.uid('prx-mixed'),
+			tport: n1api.uid('prx-tport'),
+			mode: n1api.uid('prx-mode'),
+			loglvl: n1api.uid('prx-loglvl'),
+			hdr: n1api.uid('prx-hdr'),
+			tpMode: n1api.uid('prx-tpmode'),
+			bIp: n1api.uid('prx-bip'),
+			bMac: n1api.uid('prx-bmac'),
+			wIp: n1api.uid('prx-wip'),
+			wMac: n1api.uid('prx-wmac'),
+			dCidr: n1api.uid('prx-dcidr')
+		};
 
-		this.refs.groupPills = E('div', { 'class': 'n1-pill-list' });
-		this.refs.groupMeta = E('div', { 'class': 'n1-muted', 'style': 'margin:6px 0' }, '');
+		this.refs.refreshIcon = n1api.icon('refresh', 15);
+		this.refs.mhRunSw = n1api.runningSwitch('mihomo', {
+			prefix: 'mihomo',
+			initial: false,
+			onChanged: function() { self.reloadData(false); }
+		});
+		this.refs.tpRunSw = n1api.runningSwitch('n1-tproxy', {
+			prefix: 'n1-tproxy',
+			initial: false,
+			onChanged: function() { self.reloadData(false); }
+		});
+		this.refs.modMeta = E('span', { 'class': 'n1-mod-meta' }, '');
+
+		this.refs.subWidget = n1api.secretInput({
+			id: ids.sub,
+			label: '订阅地址',
+			placeholder: 'https://example.com/subscribe?token=…'
+		});
+		this.refs.subWidget.input.setAttribute('aria-describedby', ids.subErr);
+		this.refs.subErr = E('div', { 'id': ids.subErr, 'class': 'n1-field-error', 'style': 'display:none' }, '');
+		this.refs.subLog = E('pre', { 'class': 'n1-log', 'aria-live': 'polite', 'style': 'display:none;max-height:14rem' }, '');
+
+		this.refs.groupPills = E('div', { 'class': 'n1-pill-list', 'role': 'group', 'aria-label': '选择策略组' });
+		this.refs.groupMeta = E('div', { 'class': 'n1-muted n1-num' }, '');
 		this.refs.nodeGrid = E('div', { 'class': 'n1-node-grid' });
 
-		this.refs.mixedPort = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1024', 'max': '65535' });
-		this.refs.tproxyPort = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1024', 'max': '65535' });
+		this.refs.mixedPort = E('input', { 'id': ids.mixed, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '1024', 'max': '65535' });
+		this.refs.tproxyPort = E('input', { 'id': ids.tport, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '1024', 'max': '65535' });
 		this.refs.allowLan = E('input', { 'type': 'checkbox' });
-		this.refs.mode = E('select', { 'class': 'cbi-input-select' }, [
+		this.refs.mode = E('select', { 'id': ids.mode, 'class': 'n1-select n1-select-auto' }, [
 			E('option', { 'value': 'rule' }, 'rule（规则分流）'),
 			E('option', { 'value': 'global' }, 'global（全局代理）'),
 			E('option', { 'value': 'direct' }, 'direct（全局直连）')
 		]);
 		this.refs.ipv6 = E('input', { 'type': 'checkbox' });
-		this.refs.logLevel = E('select', { 'class': 'cbi-input-select' }, [
+		this.refs.logLevel = E('select', { 'id': ids.loglvl, 'class': 'n1-select n1-select-auto' }, [
 			E('option', { 'value': 'silent' }, 'silent'),
 			E('option', { 'value': 'error' }, 'error'),
 			E('option', { 'value': 'warning' }, 'warning'),
 			E('option', { 'value': 'info' }, 'info'),
 			E('option', { 'value': 'debug' }, 'debug')
 		]);
-		this.refs.headerYaml = E('textarea', { 'class': 'n1-textarea-lg' });
+		this.refs.headerYaml = E('textarea', { 'id': ids.hdr, 'class': 'n1-textarea n1-textarea-lg', 'spellcheck': 'false' });
 
 		this.refs.tpEnabled = E('input', { 'type': 'checkbox' });
-		this.refs.tpBadge = E('span', { 'class': 'label' }, '—');
-		this.refs.tpChinaCount = E('span', { 'class': 'n1-muted' }, '');
+		this.refs.tpBadge = E('span', { 'class': 'n1-pill' }, '—');
+		this.refs.tpChinaCount = E('span', { 'class': 'n1-muted n1-num' }, '');
 		this.refs.tpMode = E('select', {
-			'class': 'cbi-input-select',
+			'id': ids.tpMode,
+			'class': 'n1-select n1-select-auto',
 			'change': function() { self.syncTproxyModeUI(); }
 		}, [
-			E('option', { 'value': 'blacklist' }, '全屋代理（黑名单绕过模式）'),
+			E('option', { 'value': 'blacklist' }, '全屋代理（黑名单设备绕过）'),
 			E('option', { 'value': 'whitelist' }, '仅指定设备代理（白名单模式）')
 		]);
-		this.refs.tpBypassIps = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个 IPv4，如 192.168.5.50' });
-		this.refs.tpBypassMacs = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个 MAC，如 aa:bb:cc:dd:ee:ff' });
-		this.refs.tpWhiteIps = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个需要走代理的设备 IPv4' });
-		this.refs.tpWhiteMacs = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个需要走代理的设备 MAC' });
-		this.refs.tpDirectCidrs = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个直连目标 IP/CIDR，如 1.2.3.0/24' });
+		this.refs.tpBypassIps = E('textarea', { 'id': ids.bIp, 'class': 'n1-textarea', 'placeholder': '192.168.5.50' });
+		this.refs.tpBypassMacs = E('textarea', { 'id': ids.bMac, 'class': 'n1-textarea', 'placeholder': 'aa:bb:cc:dd:ee:ff' });
+		this.refs.tpWhiteIps = E('textarea', { 'id': ids.wIp, 'class': 'n1-textarea', 'placeholder': '192.168.5.60' });
+		this.refs.tpWhiteMacs = E('textarea', { 'id': ids.wMac, 'class': 'n1-textarea', 'placeholder': 'aa:bb:cc:dd:ee:ff' });
+		this.refs.tpDirectCidrs = E('textarea', { 'id': ids.dCidr, 'class': 'n1-textarea n1-textarea-sm', 'placeholder': '1.2.3.0/24' });
 
 		this.refs.tpBlacklistBox = E('div', { 'class': 'n1-grid-2' }, [
-			E('div', { 'class': 'n1-card' }, [ E('strong', {}, '绕过代理的设备 IP 列表'), this.refs.tpBypassIps ]),
-			E('div', { 'class': 'n1-card' }, [ E('strong', {}, '绕过代理的设备 MAC 列表'), this.refs.tpBypassMacs ])
+			E('div', { 'class': 'n1-subcard' }, [
+				E('label', { 'for': ids.bIp, 'class': 'n1-subcard-title' }, '绕过代理的设备 IP'),
+				E('span', { 'class': 'n1-field-hint' }, '每行 1 个 IPv4 地址，列表中设备直连不经代理'),
+				this.refs.tpBypassIps
+			]),
+			E('div', { 'class': 'n1-subcard' }, [
+				E('label', { 'for': ids.bMac, 'class': 'n1-subcard-title' }, '绕过代理的设备 MAC'),
+				E('span', { 'class': 'n1-field-hint' }, '每行 1 个 MAC 地址'),
+				this.refs.tpBypassMacs
+			])
 		]);
 		this.refs.tpWhitelistBox = E('div', { 'class': 'n1-grid-2', 'style': 'display:none' }, [
-			E('div', { 'class': 'n1-card' }, [ E('strong', {}, '仅代理的设备 IP 列表'), this.refs.tpWhiteIps ]),
-			E('div', { 'class': 'n1-card' }, [ E('strong', {}, '仅代理的设备 MAC 列表'), this.refs.tpWhiteMacs ])
+			E('div', { 'class': 'n1-subcard' }, [
+				E('label', { 'for': ids.wIp, 'class': 'n1-subcard-title' }, '仅代理的设备 IP'),
+				E('span', { 'class': 'n1-field-hint' }, '每行 1 个 IPv4 地址，仅列表中设备走透明代理'),
+				this.refs.tpWhiteIps
+			]),
+			E('div', { 'class': 'n1-subcard' }, [
+				E('label', { 'for': ids.wMac, 'class': 'n1-subcard-title' }, '仅代理的设备 MAC'),
+				E('span', { 'class': 'n1-field-hint' }, '每行 1 个 MAC 地址'),
+				this.refs.tpWhiteMacs
+			])
 		]);
 
-		this.refs.mhRunSw = n1api.runningSwitch('mihomo', {
-			prefix: 'mihomo',
-			initial: false,
-			onChanged: function() { self.reloadData(); }
-		});
-		this.refs.tpRunSw = n1api.runningSwitch('n1-tproxy', {
-			prefix: 'n1-tproxy',
-			initial: false,
-			onChanged: function() { self.reloadData(); }
-		});
-		this.refs.modMeta = E('span', { 'class': 'n1-muted n1-mono' }, '');
-
-		var node = E('div', { 'class': 'cbi-map' }, [
-			n1api.baseStyle(),
+		var node = E('div', { 'class': 'cbi-map n1-app' }, [
 			n1api.dashboardCss(),
-			E('h2', {}, '代理与透明转发（mihomo & n1-tproxy）'),
+			n1api.pageHeader({
+				icon: 'shield',
+				title: '代理与透明转发（mihomo & n1-tproxy）',
+				subtitle: '管理脱敏订阅源、在线切换策略组节点、调整内核参数与设备级 nftables 透明代理分流。',
+				actions: [
+					E('button', {
+						'type': 'button',
+						'class': 'n1-btn has-icon',
+						'click': function() { self.reloadData(true); }
+					}, [ this.refs.refreshIcon, '刷新状态' ])
+				]
+			}),
 
 			E('div', { 'class': 'n1-mod-bar' }, [
-				E('div', { 'class': 'n1-mod-bar-item' }, [
+				E('div', { 'class': 'n1-mod-bar-left' }, [
 					this.refs.mhRunSw.el,
 					this.refs.tpRunSw.el,
 					this.refs.modMeta
-				]),
-				E('div', { 'class': 'n1-mod-bar-item' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button n1-btn-sm',
-						'click': function() { self.reloadData(); }
-					}, '刷新状态')
 				])
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '订阅源管理（只写不回显）'),
-				this.refs.subWidget.el,
+			E('section', { 'class': 'n1-section', 'aria-label': '订阅源管理' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, '订阅源管理'),
+						E('p', { 'class': 'n1-section-desc' }, '订阅链接采用只写不回显策略；留空不会改动已有订阅。')
+					])
+				]),
+				n1api.formRow({
+					label: '新订阅 URL',
+					forId: ids.sub,
+					control: [ this.refs.subWidget.el, this.refs.subErr ]
+				}),
 				E('div', { 'class': 'n1-actions' }, [
 					E('button', {
-						'class': 'btn cbi-button cbi-button-apply',
-						'click': function(ev) { self.handleSaveSub(false, ev); }
-					}, '仅保存订阅地址'),
-					E('button', {
-						'class': 'btn cbi-button cbi-button-action',
+						'type': 'button',
+						'class': 'n1-btn n1-btn-primary has-icon',
 						'click': function(ev) { self.handleSaveSub(true, ev); }
-					}, '保存并拉取更新'),
+					}, [ n1api.icon('download', 15), '保存并拉取更新' ]),
 					E('button', {
-						'class': 'btn cbi-button',
+						'type': 'button',
+						'class': 'n1-btn',
+						'click': function(ev) { self.handleSaveSub(false, ev); }
+					}, '仅保存地址'),
+					E('button', {
+						'type': 'button',
+						'class': 'n1-btn has-icon',
 						'click': function(ev) { self.handleTestSub(ev); }
-					}, '一键拉取测试现有订阅')
+					}, [ n1api.icon('bolt', 15), '测试现有订阅' ])
 				]),
 				this.refs.subLog
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'class': 'n1-card-head' }, [
-					E('h3', { 'style': 'margin:0' }, '策略组切换与延迟测试'),
+			E('section', { 'class': 'n1-section', 'aria-label': '策略组切换与延迟测试' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, '策略组与节点切换'),
+						E('p', { 'class': 'n1-section-desc' }, '通过本地 9095 控制 API 实时测速并切换 Selector 节点。')
+					]),
 					E('div', { 'class': 'n1-inline-row' }, [
 						E('button', {
-							'class': 'btn cbi-button cbi-button-action',
+							'type': 'button',
+							'class': 'n1-btn n1-btn-primary n1-btn-sm has-icon',
 							'click': function(ev) { self.handleGroupDelay(ev); }
-						}, '一键测当前组延迟'),
+						}, [ n1api.icon('bolt', 13), '测当前组延迟' ]),
 						E('button', {
-							'class': 'btn cbi-button',
-							'click': function() { self.reloadData(); }
-						}, '刷新节点')
+							'type': 'button',
+							'class': 'n1-btn n1-btn-sm has-icon',
+							'click': function() { self.reloadData(true); }
+						}, [ n1api.icon('refresh', 13), '刷新节点' ])
 					])
 				]),
 				this.refs.groupPills,
@@ -413,59 +522,81 @@ return view.extend({
 				this.refs.nodeGrid
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, 'mihomo 核心参数'),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '混合代理端口 (mixed-port)'), this.refs.mixedPort ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '透明代理端口 (tproxy-port)'), this.refs.tproxyPort ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '运行模式 (mode)'), this.refs.mode ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '日志级别 (log-level)'), this.refs.logLevel ]),
-				E('div', { 'class': 'n1-form-row' }, [
-					E('label', {}, '网络开关'),
-					E('div', { 'class': 'n1-inline-row' }, [
-						E('label', { 'class': 'n1-switch' }, [ this.refs.allowLan, E('span', {}, '允许局域网连接 (allow-lan)') ]),
-						E('label', { 'class': 'n1-switch', 'style': 'margin-left:16px' }, [ this.refs.ipv6, E('span', {}, '启用 IPv6') ])
+			E('section', { 'class': 'n1-section', 'aria-label': 'mihomo 核心参数' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, 'mihomo 核心参数'),
+						E('p', { 'class': 'n1-section-desc' }, '保存前强制运行 mihomo -t 预检，避免错误配置中断网络。')
 					])
+				]),
+				E('div', { 'class': 'n1-form' }, [
+					n1api.formRow({ label: '混合代理端口', forId: ids.mixed, control: this.refs.mixedPort, hint: '对应 mixed-port，默认 7890。' }),
+					n1api.formRow({ label: '透明代理端口', forId: ids.tport, control: this.refs.tproxyPort, hint: '对应 tproxy-port，默认 7893。' }),
+					n1api.formRow({ label: '运行模式', forId: ids.mode, control: this.refs.mode }),
+					n1api.formRow({ label: '日志级别', forId: ids.loglvl, control: this.refs.logLevel }),
+					n1api.formRow({
+						label: '网络选项',
+						control: E('div', { 'class': 'n1-inline-row' }, [
+							E('label', { 'class': 'n1-check-label' }, [ this.refs.allowLan, E('span', {}, '允许局域网设备连接（allow-lan）') ]),
+							E('label', { 'class': 'n1-check-label' }, [ this.refs.ipv6, E('span', {}, '启用 IPv6 支持') ])
+						])
+					})
 				]),
 				E('div', { 'class': 'n1-actions' }, [
 					E('button', {
-						'class': 'btn cbi-button cbi-button-apply',
+						'type': 'button',
+						'class': 'n1-btn n1-btn-primary has-icon',
 						'click': function(ev) { self.handleSaveMihomo(ev); }
-					}, '校验 (mihomo -t) 并保存')
+					}, [ n1api.icon('save', 15), '校验并保存参数' ])
 				]),
 				E('details', { 'class': 'n1-details' }, [
-					E('summary', {}, '进阶：编辑 mihomo header.yaml（已自动脱敏 secret）'),
-					E('p', { 'class': 'n1-muted' }, '请保持 secret: "__API_SECRET__" 占位符，保存时后端自动注入本机真实密钥并执行 mihomo -t 校验。'),
-					this.refs.headerYaml,
-					E('div', { 'class': 'n1-actions' }, [
-						E('button', {
-							'class': 'btn cbi-button cbi-button-apply',
-							'click': function(ev) { self.handleSaveHeader(ev); }
-						}, '校验并保存 header.yaml')
+					E('summary', {}, [
+						E('span', { 'class': 'n1-details-chevron n1-icon', 'aria-hidden': 'true' }, [ n1api.icon('chevron-right', 15) ]),
+						'进阶：编辑 header.yaml（已自动脱敏 secret）'
+					]),
+					E('div', { 'class': 'n1-details-body' }, [
+						E('label', { 'for': ids.hdr, 'class': 'n1-field-hint' },
+							'请保留 secret: "__API_SECRET__" 占位符，保存时后端自动补齐真实密钥并执行 mihomo -t 校验。'),
+						this.refs.headerYaml,
+						E('div', { 'class': 'n1-actions' }, [
+							E('button', {
+								'type': 'button',
+								'class': 'n1-btn n1-btn-primary has-icon',
+								'click': function(ev) { self.handleSaveHeader(ev); }
+							}, [ n1api.icon('save', 15), '校验并保存 header.yaml' ])
+						])
 					])
 				])
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'class': 'n1-card-head' }, [
-					E('h3', { 'style': 'margin:0' }, 'n1-tproxy 透明转发分流'),
-					E('div', { 'class': 'n1-badge-gap' }, [ this.refs.tpBadge, this.refs.tpChinaCount ])
+			E('section', { 'class': 'n1-section', 'aria-label': 'n1-tproxy 透明转发分流' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, 'n1-tproxy 透明转发分流'),
+						E('p', { 'class': 'n1-section-desc' }, '按设备 IP/MAC 与目标 CIDR 精准控制局域网透明代理流量。')
+					]),
+					E('div', { 'class': 'n1-inline-row' }, [ this.refs.tpBadge, this.refs.tpChinaCount ])
 				]),
-				E('div', { 'class': 'n1-form-row' }, [
-					E('label', {}, '透明转发总开关'),
-					E('label', { 'class': 'n1-switch' }, [ this.refs.tpEnabled, E('span', {}, '启用 nftables TPROXY 转发') ])
+				E('div', { 'class': 'n1-form' }, [
+					n1api.formRow({
+						label: '透明转发开关',
+						control: E('label', { 'class': 'n1-check-label' }, [ this.refs.tpEnabled, E('span', {}, '启用 nftables TPROXY 透明转发') ])
+					}),
+					n1api.formRow({ label: '设备分流模式', forId: ids.tpMode, control: this.refs.tpMode })
 				]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '设备分流模式'), this.refs.tpMode ]),
 				this.refs.tpBlacklistBox,
 				this.refs.tpWhitelistBox,
-				E('div', { 'class': 'n1-card', 'style': 'margin-top:10px' }, [
-					E('strong', {}, '自定义直连目标 CIDR 列表（叠加到 bypass_v4）'),
+				E('div', { 'class': 'n1-subcard' }, [
+					E('label', { 'for': ids.dCidr, 'class': 'n1-subcard-title' }, '自定义直连目标 CIDR'),
+					E('span', { 'class': 'n1-field-hint' }, '每行 1 个目标 IP 或 CIDR 网段，自动叠加到 bypass_v4 集合'),
 					this.refs.tpDirectCidrs
 				]),
 				E('div', { 'class': 'n1-actions' }, [
 					E('button', {
-						'class': 'btn cbi-button cbi-button-apply',
+						'type': 'button',
+						'class': 'n1-btn n1-btn-primary has-icon',
 						'click': function(ev) { self.handleSaveTproxy(ev); }
-					}, '预检 (nft -c) 并保存生效')
+					}, [ n1api.icon('save', 15), '预检（nft -c）并生效' ])
 				])
 			])
 		]);

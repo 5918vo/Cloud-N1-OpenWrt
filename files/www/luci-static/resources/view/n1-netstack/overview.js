@@ -4,19 +4,17 @@
 'require n1-netstack.api as n1api';
 
 /*
- * Tab 1: N1 旁路由 3 层实时监控台（luci-app-n1-netstack V3）
- *   Layer 1: 顶部 5 张核心 KPI 监控卡（健康负载 / 三项资源水位 / DNS 实时指标 / 代理与穿透 / 模型网关与远程）
- *   Layer 2: 中段 2x3 服务监控矩阵（左侧灯带 / 运行中开关 / 开机自启开关 / PID+RSS 占比条 / 端口徽章 / 重启+配置直达）
- *   Layer 3: 底部双栏实时态势区（主链路双拓扑状态条 / Watchdog 心跳 + 3 条 Cron + 最近 8 条关键事件流）
+ * Tab 1: N1 旁路由实时监控台（总览与自启）
+ * 顶部状态栏 + 5 KPI 指标带 + 2x3 服务监控矩阵 + 底部链路拓扑与事件流
  */
 
 var SERVICES = [
-	{ id: 'mosdns',      title: 'mosdns',      desc: 'DNS 分流与双缓存',   tab: 'dns' },
-	{ id: 'mihomo',      title: 'mihomo',      desc: '代理内核与策略组',   tab: 'proxy' },
-	{ id: 'n1-tproxy',   title: 'n1-tproxy',   desc: 'nftables 透明转发',  tab: 'proxy' },
-	{ id: 'magpie',      title: 'magpie',      desc: '本机 AI 模型网关',   tab: 'magpie' },
-	{ id: 'cloudflared', title: 'cloudflared', desc: 'Cloudflare 隧道',    tab: 'tunnel' },
-	{ id: 'tailscale',   title: 'tailscale',   desc: 'Tailscale 远程组网', tab: 'tunnel' }
+	{ id: 'mosdns',      title: 'mosdns',      desc: 'DNS 分流与双缓存',   tab: 'dns',    icon: 'dns' },
+	{ id: 'mihomo',      title: 'mihomo',      desc: '代理内核与策略组',   tab: 'proxy',  icon: 'shield' },
+	{ id: 'n1-tproxy',   title: 'n1-tproxy',   desc: 'nftables 透明转发',  tab: 'proxy',  icon: 'bolt' },
+	{ id: 'magpie',      title: 'magpie',      desc: '本机 AI 模型网关',   tab: 'magpie', icon: 'sparkles' },
+	{ id: 'cloudflared', title: 'cloudflared', desc: 'Cloudflare 隧道',    tab: 'tunnel', icon: 'cloud' },
+	{ id: 'tailscale',   title: 'tailscale',   desc: 'Tailscale 远程组网', tab: 'tunnel', icon: 'network' }
 ];
 
 var STORAGE_KEY = 'n1_netstack_refresh_sec';
@@ -44,34 +42,52 @@ function slimBarClass(pct) {
 	return 'n1-bar-slim-fill ok';
 }
 
-function fmtNum(n) {
-	n = parseInt(n, 10) || 0;
-	return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
 function tabHref(sub) {
 	if (typeof L !== 'undefined' && typeof L.url === 'function')
 		return L.url('admin/services/n1-netstack/' + sub);
 	return '/cgi-bin/luci/admin/services/n1-netstack/' + sub;
 }
 
+function makeHop(title, initSub) {
+	var dot = E('span', { 'class': 'n1-dot', 'aria-hidden': 'true' });
+	var sub = E('span', { 'class': 'n1-muted n1-mono' }, initSub || '');
+	var sr = E('span', { 'class': 'n1-sr-only' }, '状态未知');
+	var wrap = E('span', { 'class': 'n1-topo-hop' }, [
+		dot,
+		E('strong', {}, title),
+		sub,
+		sr
+	]);
+	return { wrap: wrap, dot: dot, sub: sub, sr: sr };
+}
+
 function setHopState(hopRef, ok, subText) {
 	if (!hopRef) return;
 	hopRef.wrap.className = 'n1-topo-hop ' + (ok ? 'ok' : 'bad');
 	hopRef.dot.className = 'n1-dot ' + (ok ? 'ok' : 'bad');
+	hopRef.sr.textContent = ok ? '正常' : '异常';
 	if (typeof subText === 'string')
 		hopRef.sub.textContent = subText;
 }
 
-function makeHop(title, initSub) {
-	var dot = E('span', { 'class': 'n1-dot' });
-	var sub = E('span', { 'class': 'n1-muted' }, initSub || '');
-	var wrap = E('span', { 'class': 'n1-topo-hop' }, [
-		dot,
-		E('strong', {}, title),
-		sub
-	]);
-	return { wrap: wrap, dot: dot, sub: sub };
+function makeProgressBar(label) {
+	var fill = E('div', { 'class': 'n1-bar-slim-fill', 'style': 'width:0%' });
+	var track = E('div', {
+		'class': 'n1-bar-slim',
+		'role': 'progressbar',
+		'aria-label': label,
+		'aria-valuemin': '0',
+		'aria-valuemax': '100',
+		'aria-valuenow': '0'
+	}, [ fill ]);
+	return { track: track, fill: fill };
+}
+
+function setProgressBar(bar, pct, cls) {
+	var clamped = Math.min(100, Math.max(0, Math.round(pct || 0)));
+	bar.fill.style.width = clamped + '%';
+	bar.fill.className = cls || slimBarClass(clamped);
+	bar.track.setAttribute('aria-valuenow', String(clamped));
 }
 
 return view.extend({
@@ -95,15 +111,18 @@ return view.extend({
 		saveRefreshPref(sec);
 		if (sec > 0) {
 			this.pollFn = function() {
-				return self.refresh();
+				return self.refresh(false);
 			};
 			poll.add(this.pollFn, sec);
 		}
 	},
 
-	refresh: function() {
+	refresh: function(showSpin) {
 		var self = this;
+		var iconEl = this.refs.refreshIcon;
+		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
 		return n1api.call('overview').then(function(data) {
+			if (iconEl) iconEl.classList.remove('n1-spin');
 			self.data = data;
 			self.applyData();
 			return data;
@@ -119,35 +138,35 @@ return view.extend({
 
 		if (svcId === 'mosdns') {
 			if (!st.running) return '服务已停止，局域网 DNS 解析不可用';
-			var latStr = (dns.local_latency_ms >= 0) ? (dns.local_latency_ms + 'ms') : '超时';
+			var latStr = (dns.local_latency_ms >= 0) ? (dns.local_latency_ms + ' ms') : '超时';
 			return '命中率 ' + (typeof dns.hit_rate === 'number' ? dns.hit_rate.toFixed(1) : '0.0')
-				+ '% · ' + fmtNum(dns.query_total) + ' 次查询 · 本地 53 ' + latStr;
+				+ '% · ' + n1api.fmtNum(dns.query_total) + ' 次查询 · 本地 53 ' + latStr;
 		}
 		if (svcId === 'mihomo') {
-			if (!st.running) return '服务已停止，7890/7893 代理不可用';
+			if (!st.running) return '服务已停止，7890 / 7893 代理不可用';
 			return '7890 ' + (prx.port_7890_ok ? '就绪' : '未监听')
 				+ ' · 7893 ' + (prx.port_7893_ok ? '就绪' : '未监听')
-				+ (rules.last_update ? (' · 规则 ' + n1api.fmtAge(rules.age_s)) : '');
+				+ (rules.last_update ? (' · 规则更新于 ' + n1api.fmtAge(rules.age_s)) : '');
 		}
 		if (svcId === 'n1-tproxy') {
 			if (!st.running) return 'nftables n1_tproxy 表未激活';
 			return (prx.tproxy_mode === 'whitelist' ? '白名单模式' : '全屋黑名单模式')
-				+ ' · ' + (prx.tproxy_rules_count || 0) + ' 条链规则 · ' + fmtNum(prx.tproxy_bypass_cidrs) + ' 国内段';
+				+ ' · ' + (prx.tproxy_rules_count || 0) + ' 条链规则 · ' + n1api.fmtNum(prx.tproxy_bypass_cidrs) + ' 国内段';
 		}
 		if (svcId === 'magpie') {
-			if (!st.running) return '服务已停止，3425/3430 不可用';
+			if (!st.running) return '服务已停止，3425 / 3430 入口不可用';
 			return (st.detail ? ('v' + st.detail.replace(/^v/, '') + ' · ') : '')
-				+ (mg.model_count || 0) + ' 模型 · 今日 ' + fmtNum(mg.usage_today) + ' 次';
+				+ (mg.model_count || 0) + ' 个模型 · 今日 ' + n1api.fmtNum(mg.usage_today) + ' 次调用';
 		}
 		if (svcId === 'cloudflared') {
-			if (!st.running) return '隧道已停止，公网入口离线';
+			if (!st.running) return '隧道已停止，公网穿透入口离线';
 			var hosts = Array.isArray(prx.cf_ingress_hosts) ? prx.cf_ingress_hosts.length : 0;
 			return (prx.cf_ha_connections || 0) + '/' + (prx.cf_ha_target || 4) + ' HA 连接 · ' + hosts + ' 条公网域名';
 		}
 		if (svcId === 'tailscale') {
-			if (!st.running) return 'tailscaled 未运行';
+			if (!st.running) return 'tailscaled 进程未运行';
 			var ip = (ts.ips && ts.ips.length) ? ts.ips[0] : '未分配 IP';
-			return (ts.state || 'unknown') + ' · ' + ip + ' · ' + (ts.peer_count || 0) + ' Peers';
+			return (ts.state || 'unknown') + ' · ' + ip + ' · ' + (ts.peer_count || 0) + ' 个节点';
 		}
 		return st.detail || (st.running ? '运行正常' : '已停止');
 	},
@@ -158,12 +177,12 @@ return view.extend({
 
 		if (!data.ok) {
 			this.refs.errBox.style.display = '';
-			this.refs.errBox.textContent = data.message || '状态获取失败';
+			this.refs.errText.textContent = data.message || '无法读取监控数据，请点击刷新重试';
 			return;
 		}
 		this.refs.errBox.style.display = 'none';
 		this.refs.updBadge.style.display = data.update_running ? '' : 'none';
-		this.refs.lastTs.textContent = data.ts ? ('最近刷新：' + data.ts.replace('T', ' ').slice(0, 19)) : '';
+		this.refs.lastTsText.textContent = data.ts ? data.ts.replace('T', ' ').slice(0, 19) : '—';
 
 		var sys = data.system || {};
 		var dns = data.dns_metrics || {};
@@ -175,38 +194,32 @@ return view.extend({
 		// ===== Layer 1: 5 KPI Cards =====
 		var runCnt = (typeof data.running_count === 'number') ? data.running_count : 0;
 		var totCnt = data.total_count || 6;
-		this.refs.kpiHealthVal.textContent = runCnt + '/' + totCnt + ' 运行中';
+		this.refs.kpiHealthVal.textContent = runCnt + ' / ' + totCnt;
 		this.refs.kpiHealthPill.textContent = (runCnt === totCnt) ? '全栈健康' : '存在离线';
 		this.refs.kpiHealthPill.className = 'n1-pill ' + ((runCnt === totCnt) ? 'ok' : (runCnt >= 4 ? 'warn' : 'bad'));
-		this.refs.kpiUptime.textContent = 'Uptime：' + n1api.fmtUptime(sys.uptime_s) + '（OpenWrt ' + (data.openwrt || '—') + '）';
-		this.refs.kpiLoad.textContent = 'CPU 负载 (1/5/15m)：' + (sys.load || '—');
+		this.refs.kpiUptime.textContent = '运行 ' + n1api.fmtUptime(sys.uptime_s) + ' · OpenWrt ' + (data.openwrt || '—');
+		this.refs.kpiLoad.textContent = '负载 1/5/15m：' + (sys.load || '—');
 
-		// KPI 2: Resource levels (RAM, /mnt/mmcblk2p4, /tmp)
 		var memPct = parseInt(sys.mem_pct, 10) || 0;
 		var stPct = parseInt(sys.storage_pct, 10) || 0;
 		var tmpPct = parseInt(sys.tmp_pct, 10) || 0;
 
 		this.refs.memText.textContent = n1api.fmtKb(sys.mem_used_kb) + ' / ' + n1api.fmtKb(sys.mem_total_kb) + ' (' + memPct + '%)';
-		this.refs.memBar.style.width = Math.min(100, Math.max(0, memPct)) + '%';
-		this.refs.memBar.className = slimBarClass(memPct);
+		setProgressBar(this.refs.memBar, memPct);
 
 		this.refs.stText.textContent = n1api.fmtKb(sys.storage_used_kb) + ' / ' + n1api.fmtKb(sys.storage_total_kb) + ' (' + stPct + '%)';
-		this.refs.stBar.style.width = Math.min(100, Math.max(0, stPct)) + '%';
-		this.refs.stBar.className = slimBarClass(stPct);
+		setProgressBar(this.refs.stBar, stPct);
 
 		this.refs.tmpText.textContent = n1api.fmtKb(sys.tmp_used_kb) + ' / ' + n1api.fmtKb(sys.tmp_total_kb) + ' (' + tmpPct + '%)';
-		this.refs.tmpBar.style.width = Math.min(100, Math.max(0, tmpPct)) + '%';
-		this.refs.tmpBar.className = slimBarClass(tmpPct);
+		setProgressBar(this.refs.tmpBar, tmpPct);
 
-		// KPI 3: Whole-home DNS real-time metrics
 		var hitRate = (typeof dns.hit_rate === 'number') ? dns.hit_rate.toFixed(1) : '0.0';
 		this.refs.kpiDnsVal.textContent = dns.reachable ? (hitRate + '%') : '离线';
-		this.refs.kpiDnsPill.textContent = dns.reachable ? '缓存命中率' : ':9090 不可达';
+		this.refs.kpiDnsPill.textContent = dns.reachable ? '命中率' : ':9090 不可达';
 		this.refs.kpiDnsPill.className = 'n1-pill ' + (dns.reachable ? 'ok' : 'bad');
-		this.refs.kpiDnsQueries.textContent = '总查询：' + fmtNum(dns.query_total) + ' · 缓存条目：' + fmtNum(dns.size_current);
+		this.refs.kpiDnsQueries.textContent = '查询 ' + n1api.fmtNum(dns.query_total) + ' · 缓存 ' + n1api.fmtNum(dns.size_current) + ' 条';
 		this.refs.kpiDnsLat.textContent = '本地 53 延迟：' + (dns.local_latency_ms >= 0 ? (dns.local_latency_ms + ' ms') : '探测超时');
 
-		// KPI 4: Proxy & Tunnel
 		var cfHa = prx.cf_ha_connections || 0;
 		var cfTgt = prx.cf_ha_target || 4;
 		this.refs.kpiProxy7890.textContent = prx.port_7890_ok ? '7890 在线' : '7890 离线';
@@ -215,11 +228,10 @@ return view.extend({
 		this.refs.kpiProxyCf.className = 'n1-pill ' + (cfHa >= cfTgt ? 'ok' : (cfHa > 0 ? 'warn' : 'bad'));
 		this.refs.kpiTproxyInfo.textContent = 'n1_tproxy：' + (prx.tproxy_active ? (prx.tproxy_rules_count + ' 条链规则') : '未激活');
 
-		// KPI 5: Model Gateway & Remote
 		this.refs.kpiMgVal.textContent = (mg.model_count || 0) + ' 模型';
 		this.refs.kpiMgPill.textContent = mg.gateway_ok ? '3425 就绪' : '3425 离线';
 		this.refs.kpiMgPill.className = 'n1-pill ' + (mg.gateway_ok ? 'ok' : 'bad');
-		this.refs.kpiMgUsage.textContent = '调用量：今日 ' + fmtNum(mg.usage_today) + ' / 累计 ' + fmtNum(mg.usage_total);
+		this.refs.kpiMgUsage.textContent = '调用：今日 ' + n1api.fmtNum(mg.usage_today) + ' / 累计 ' + n1api.fmtNum(mg.usage_total);
 		var tsIp = (ts.ips && ts.ips.length) ? ts.ips[0] : '—';
 		this.refs.kpiTsLine.textContent = 'Tailscale：' + (ts.state || 'unknown') + ' · ' + tsIp;
 
@@ -234,16 +246,15 @@ return view.extend({
 			ref.card.className = 'n1-svc-card ' + (isUp ? 'is-up' : 'is-down');
 			ref.dot.className = 'n1-dot ' + (isUp ? 'ok' : 'bad');
 			ref.runSw.setRunning(isUp);
-			ref.enableChk.checked = !!st.enabled;
+			ref.autoSw.setChecked(!!st.enabled);
 
 			var rssKb = parseInt(st.rss_kb, 10) || 0;
 			var rssPct = (isUp && rssKb > 0) ? Math.min(100, Math.max(2, Math.round(rssKb * 100 / memTotalKb))) : 0;
 			var rssLabel = st.pid
 				? ('PID ' + st.pid + ' · RSS ' + n1api.fmtKb(rssKb) + ' (' + ((rssKb * 100 / memTotalKb).toFixed(1)) + '%)')
-				: (svc.id === 'n1-tproxy' ? (isUp ? '内核 nftables 规则表' : 'nft 表未加载') : '进程未运行');
+				: (svc.id === 'n1-tproxy' ? (isUp ? '内核 nftables 规则表已激活' : 'nft 规则表未加载') : '进程未运行');
 			ref.rssText.textContent = rssLabel;
-			ref.rssBar.style.width = rssPct + '%';
-			ref.rssBar.className = (rssPct >= 35) ? 'n1-bar-slim-fill warn' : 'n1-bar-slim-fill';
+			setProgressBar(ref.rssBar, rssPct, (rssPct >= 35) ? 'n1-bar-slim-fill warn' : 'n1-bar-slim-fill');
 
 			ref.portsWrap.innerHTML = '';
 			var ports = Array.isArray(st.ports) ? st.ports : [];
@@ -254,7 +265,7 @@ return view.extend({
 				});
 			}
 			else {
-				ref.portsWrap.appendChild(E('span', { 'class': 'n1-muted', 'style': 'font-size:82%' }, '无监听端口'));
+				ref.portsWrap.appendChild(E('span', { 'class': 'n1-muted' }, '无监听端口'));
 			}
 
 			var sumText = self.buildServiceSummary(svc.id, st, data);
@@ -265,7 +276,7 @@ return view.extend({
 		// ===== Layer 3 Left: Main Path Topology =====
 		setHopState(this.refs.topo.lan, true, '192.168.5.x');
 		setHopState(this.refs.topo.mosdns, !!topo.lan_dns_ok,
-			dns.local_latency_ms >= 0 ? (':53 · ' + dns.local_latency_ms + 'ms') : ':53');
+			dns.local_latency_ms >= 0 ? (':53 · ' + dns.local_latency_ms + ' ms') : ':53');
 		setHopState(this.refs.topo.tproxy, !!topo.tproxy_ok,
 			prx.tproxy_active ? ('nft · ' + (prx.tproxy_rules_count || 0) + ' 规则') : '未加载');
 		setHopState(this.refs.topo.mihomo, !!topo.mihomo_ok, ':7893 / :7890');
@@ -287,79 +298,87 @@ return view.extend({
 			this.refs.wdTs.textContent = '最近探活：暂无记录';
 			this.refs.wdPill.textContent = '未巡检';
 			this.refs.wdPill.className = 'n1-pill warn';
-			this.refs.wdDetail.textContent = '等待 Cron 触发或点击顶部「立即跑 Watchdog 自检」';
+			this.refs.wdDetail.textContent = '等待 Cron 触发，或点击顶部「运行自检」立即探活';
 		}
 
 		this.refs.cronWrap.innerHTML = '';
 		var crons = Array.isArray(data.crons) ? data.crons : [];
 		crons.forEach(function(c) {
 			self.refs.cronWrap.appendChild(E('span', { 'class': 'n1-cron-chip' }, [
-				E('span', { 'class': 'n1-dot ' + (c.enabled ? 'ok' : 'bad') }),
+				E('span', { 'class': 'n1-dot ' + (c.enabled ? 'ok' : 'bad'), 'aria-hidden': 'true' }),
 				E('strong', {}, c.label || c.id),
-				E('span', { 'class': 'n1-muted n1-mono' }, c.schedule || '—')
+				E('span', { 'class': 'n1-muted n1-mono' }, c.schedule || '—'),
+				E('span', { 'class': 'n1-sr-only' }, c.enabled ? '已启用' : '已停用')
 			]));
 		});
 
 		var events = Array.isArray(data.recent_events) ? data.recent_events : [];
-		this.refs.eventLog.textContent = events.length ? events.join('\n') : '暂无近期事件日志';
+		this.refs.eventLog.textContent = events.length ? events.join('\n') : '暂无近期事件记录';
 	},
 
 	handleRestartSvc: function(svc) {
 		var self = this;
-		n1api.confirm('重启 ' + svc.title,
-			'确认重启 ' + svc.title + '（' + svc.desc + '）？期间相关服务可能短暂中断数秒。',
-			'确认重启', 'cbi-button-apply',
+		n1api.confirm(
+			'重启 ' + svc.title + '？',
+			'重启 ' + svc.title + '（' + svc.desc + '）期间，相关连接会短暂中断数秒并自动恢复。',
+			'重启 ' + svc.title,
+			'primary',
 			function() {
 				n1api.call('service-action', [ svc.id, 'restart' ]).then(function(res) {
-					n1api.toast(svc.title + ' 重启：' + (res.message || (res.ok ? '成功' : '失败')),
-						res.ok ? 'info' : 'danger');
-					window.setTimeout(function() { self.refresh(); }, 1800);
+					n1api.toast(res.ok ? (svc.title + ' 已重启') : (svc.title + ' 重启失败：' + (res.message || '请查看服务日志')),
+						res.ok ? 'ok' : 'danger');
+					window.setTimeout(function() { self.refresh(false); }, 1800);
 				});
-			});
+			}
+		);
 	},
 
-	handleAutostartToggle: function(svc, checkbox) {
+	handleAutostartToggle: function(svc, wantEnable, setState, btnEl) {
 		var self = this;
-		var act = checkbox.checked ? 'enable' : 'disable';
-		checkbox.disabled = true;
+		var act = wantEnable ? 'enable' : 'disable';
+		btnEl.disabled = true;
 		n1api.call('service-action', [ svc.id, act ]).then(function(res) {
-			checkbox.disabled = false;
+			btnEl.disabled = false;
 			if (!res.ok) {
-				checkbox.checked = !checkbox.checked;
-				n1api.toast(svc.title + ' 自启切换失败：' + (res.message || '未知错误'), 'danger');
+				setState(!wantEnable);
+				n1api.toast(svc.title + ' 自启切换失败：' + (res.message || '请稍后重试'), 'danger');
 			}
 			else {
-				n1api.toast(svc.title + ' 已' + (act === 'enable' ? '开启' : '关闭') + '开机自启', 'info');
+				setState(wantEnable);
+				n1api.toast(svc.title + (wantEnable ? ' 已开启开机自启' : ' 已关闭开机自启'), 'ok');
 			}
-			self.refresh();
+			self.refresh(false);
 		});
 	},
 
 	handleUpdate: function(ev) {
 		var self = this;
-		ev.target.disabled = true;
+		var btn = ev.currentTarget;
+		btn.disabled = true;
 		n1api.call('update').then(function(res) {
-			n1api.toast(res.message || '已提交更新任务', res.ok ? 'info' : 'warning');
-			self.refresh();
+			n1api.toast(res.message || '已提交规则与订阅更新任务', res.ok ? 'ok' : 'warning');
+			self.refresh(false);
 		}).then(function() {
-			ev.target.disabled = false;
+			btn.disabled = false;
 		});
 	},
 
 	handleWatchdogRun: function(ev) {
 		var self = this;
-		ev.target.disabled = true;
+		var btn = ev.currentTarget;
+		btn.disabled = true;
 		n1api.call('watchdog-run').then(function(res) {
-			n1api.toast(res.message || 'Watchdog 自检完成', res.ok ? 'info' : 'warning');
-			self.refresh();
+			n1api.toast(res.message || 'Watchdog 自检完成', res.ok ? 'ok' : 'warning');
+			self.refresh(false);
 		}).then(function() {
-			ev.target.disabled = false;
+			btn.disabled = false;
 		});
 	},
 
 	handleSpeedtest: function(ev) {
 		var self = this;
-		ev.target.disabled = true;
+		var btn = ev.currentTarget;
+		btn.disabled = true;
 		this.refs.speedBadge.textContent = '测速中…';
 		this.refs.speedBadge.className = 'n1-pill info';
 		n1api.call('speedtest').then(function(res) {
@@ -370,9 +389,10 @@ return view.extend({
 			else {
 				self.refs.speedBadge.textContent = '测速失败';
 				self.refs.speedBadge.className = 'n1-pill bad';
+				n1api.toast(res.message || '代理测速失败，请检查 mihomo 节点状态', 'warning');
 			}
 		}).then(function() {
-			ev.target.disabled = false;
+			btn.disabled = false;
 		});
 	},
 
@@ -381,60 +401,72 @@ return view.extend({
 		this.data = initialData || {};
 		this.refs = { cards: {}, topo: {} };
 
-		this.refs.errBox = E('div', { 'class': 'alert-message warning', 'style': 'display:none' }, '');
-		this.refs.updBadge = E('span', { 'class': 'label warning', 'style': 'display:none' }, '规则更新运行中');
-		this.refs.lastTs = E('span', { 'class': 'n1-dash-ts' }, '');
+		this.refs.errText = E('span', {}, '');
+		this.refs.errBox = E('div', { 'class': 'n1-alert bad', 'role': 'alert', 'style': 'display:none' }, [
+			n1api.icon('error', 16),
+			this.refs.errText
+		]);
+		this.refs.updBadge = E('span', { 'class': 'n1-pill warn', 'style': 'display:none' }, '规则更新中');
+		this.refs.lastTsText = E('span', {}, '—');
+		this.refs.lastTs = E('span', { 'class': 'n1-dash-ts', 'aria-live': 'polite' }, [
+			n1api.icon('clock', 14),
+			this.refs.lastTsText
+		]);
 
 		// KPI 1 refs
-		this.refs.kpiHealthVal = E('div', { 'class': 'n1-kpi-val' }, '—/6');
-		this.refs.kpiHealthPill = E('span', { 'class': 'n1-pill' }, '…');
-		this.refs.kpiUptime = E('div', {}, 'Uptime：—');
-		this.refs.kpiLoad = E('div', { 'class': 'n1-num' }, 'CPU 负载：—');
+		this.refs.kpiHealthVal = E('div', { 'class': 'n1-kpi-val' }, '— / 6');
+		this.refs.kpiHealthPill = E('span', { 'class': 'n1-pill' }, '载入中');
+		this.refs.kpiUptime = E('div', {}, '运行：—');
+		this.refs.kpiLoad = E('div', { 'class': 'n1-num' }, '负载：—');
 
 		// KPI 2 refs
 		this.refs.memText = E('span', { 'class': 'n1-mono' }, '—');
-		this.refs.memBar = E('div', { 'class': 'n1-bar-slim-fill', 'style': 'width:0%' });
+		this.refs.memBar = makeProgressBar('内存占用率');
 		this.refs.stText = E('span', { 'class': 'n1-mono' }, '—');
-		this.refs.stBar = E('div', { 'class': 'n1-bar-slim-fill', 'style': 'width:0%' });
+		this.refs.stBar = makeProgressBar('/mnt/mmcblk2p4 存储占用率');
 		this.refs.tmpText = E('span', { 'class': 'n1-mono' }, '—');
-		this.refs.tmpBar = E('div', { 'class': 'n1-bar-slim-fill', 'style': 'width:0%' });
+		this.refs.tmpBar = makeProgressBar('/tmp 临时存储占用率');
 
 		// KPI 3 refs
 		this.refs.kpiDnsVal = E('div', { 'class': 'n1-kpi-val' }, '—%');
-		this.refs.kpiDnsPill = E('span', { 'class': 'n1-pill' }, '…');
-		this.refs.kpiDnsQueries = E('div', { 'class': 'n1-num' }, '总查询：—');
+		this.refs.kpiDnsPill = E('span', { 'class': 'n1-pill' }, '载入中');
+		this.refs.kpiDnsQueries = E('div', { 'class': 'n1-num' }, '查询：—');
 		this.refs.kpiDnsLat = E('div', { 'class': 'n1-num' }, '本地 53 延迟：—');
 
 		// KPI 4 refs
-		this.refs.kpiProxy7890 = E('span', { 'class': 'n1-pill' }, '7890 …');
+		this.refs.kpiProxy7890 = E('span', { 'class': 'n1-pill' }, '7890 —');
 		this.refs.kpiProxyCf = E('span', { 'class': 'n1-pill' }, '—/4 HA');
 		this.refs.kpiTproxyInfo = E('div', { 'class': 'n1-num' }, 'n1_tproxy：—');
-		this.refs.speedBadge = E('span', { 'class': 'n1-pill info' }, 'Google 204 未测');
+		this.refs.speedBadge = E('span', { 'class': 'n1-pill info' }, '204 未测');
 
 		// KPI 5 refs
 		this.refs.kpiMgVal = E('div', { 'class': 'n1-kpi-val' }, '— 模型');
-		this.refs.kpiMgPill = E('span', { 'class': 'n1-pill' }, '…');
-		this.refs.kpiMgUsage = E('div', { 'class': 'n1-num' }, '调用量：—');
+		this.refs.kpiMgPill = E('span', { 'class': 'n1-pill' }, '载入中');
+		this.refs.kpiMgUsage = E('div', { 'class': 'n1-num' }, '调用：—');
 		this.refs.kpiTsLine = E('div', { 'class': 'n1-num' }, 'Tailscale：—');
 
+		var refreshSelectId = n1api.uid('refresh');
 		var refreshSelect = E('select', {
-			'class': 'cbi-input-select',
-			'style': 'width:auto',
+			'id': refreshSelectId,
+			'class': 'n1-select n1-select-auto',
+			'aria-label': '自动刷新频率',
 			'change': function(ev) {
 				self.setupPoll(parseInt(ev.target.value, 10) || 0);
 			}
 		}, [
-			E('option', { 'value': '5',  'selected': this.refreshSec === 5  ? 'selected' : null }, '自动刷新：5 秒'),
-			E('option', { 'value': '10', 'selected': this.refreshSec === 10 ? 'selected' : null }, '自动刷新：10 秒'),
-			E('option', { 'value': '30', 'selected': this.refreshSec === 30 ? 'selected' : null }, '自动刷新：30 秒'),
-			E('option', { 'value': '0',  'selected': this.refreshSec === 0  ? 'selected' : null }, '自动刷新：关闭')
+			E('option', { 'value': '5',  'selected': this.refreshSec === 5  ? 'selected' : null }, '每 5 秒刷新'),
+			E('option', { 'value': '10', 'selected': this.refreshSec === 10 ? 'selected' : null }, '每 10 秒刷新'),
+			E('option', { 'value': '30', 'selected': this.refreshSec === 30 ? 'selected' : null }, '每 30 秒刷新'),
+			E('option', { 'value': '0',  'selected': this.refreshSec === 0  ? 'selected' : null }, '暂停自动刷新')
 		]);
 
+		this.refs.refreshIcon = n1api.icon('refresh', 15);
+
 		// ===== Layer 1: Top 5 KPI Cards =====
-		var kpiGrid = E('div', { 'class': 'n1-kpi-grid' }, [
+		var kpiGrid = E('section', { 'class': 'n1-kpi-grid', 'aria-label': '核心指标总览' }, [
 			E('div', { 'class': 'n1-kpi-card' }, [
 				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, '系统健康与负载'),
+					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('activity', 14), '系统健康' ]),
 					this.refs.kpiHealthPill
 				]),
 				this.refs.kpiHealthVal,
@@ -445,26 +477,26 @@ return view.extend({
 			]),
 			E('div', { 'class': 'n1-kpi-card' }, [
 				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, '资源水位')
+					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('server', 14), '资源水位' ])
 				]),
 				E('div', { 'class': 'n1-res-list' }, [
 					E('div', { 'class': 'n1-res-item' }, [
 						E('div', { 'class': 'n1-res-head' }, [ E('span', {}, '内存'), this.refs.memText ]),
-						E('div', { 'class': 'n1-bar-slim' }, [ this.refs.memBar ])
+						this.refs.memBar.track
 					]),
 					E('div', { 'class': 'n1-res-item' }, [
-						E('div', { 'class': 'n1-res-head' }, [ E('span', {}, '/mnt/mmcblk2p4'), this.refs.stText ]),
-						E('div', { 'class': 'n1-bar-slim' }, [ this.refs.stBar ])
+						E('div', { 'class': 'n1-res-head' }, [ E('span', {}, '数据盘'), this.refs.stText ]),
+						this.refs.stBar.track
 					]),
 					E('div', { 'class': 'n1-res-item' }, [
 						E('div', { 'class': 'n1-res-head' }, [ E('span', {}, '/tmp'), this.refs.tmpText ]),
-						E('div', { 'class': 'n1-bar-slim' }, [ this.refs.tmpBar ])
+						this.refs.tmpBar.track
 					])
 				])
 			]),
 			E('div', { 'class': 'n1-kpi-card' }, [
 				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, '全屋 DNS 实时指标'),
+					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('dns', 14), '全屋 DNS' ]),
 					this.refs.kpiDnsPill
 				]),
 				this.refs.kpiDnsVal,
@@ -475,7 +507,7 @@ return view.extend({
 			]),
 			E('div', { 'class': 'n1-kpi-card' }, [
 				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, '代理与穿透'),
+					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('shield', 14), '代理与穿透' ]),
 					this.refs.kpiProxyCf
 				]),
 				E('div', { 'class': 'n1-kpi-row' }, [
@@ -484,18 +516,18 @@ return view.extend({
 				]),
 				E('div', { 'class': 'n1-kpi-sub' }, [
 					this.refs.kpiTproxyInfo,
-					E('div', { 'style': 'margin-top:2px' }, [
+					E('div', { 'style': 'margin-top:4px' }, [
 						E('button', {
 							'type': 'button',
-							'class': 'btn cbi-button n1-btn-sm',
+							'class': 'n1-btn n1-btn-sm has-icon',
 							'click': function(ev) { self.handleSpeedtest(ev); }
-						}, '一键 204 测速')
+						}, [ n1api.icon('bolt', 13), '204 测速' ])
 					])
 				])
 			]),
 			E('div', { 'class': 'n1-kpi-card' }, [
 				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, '模型网关与远程'),
+					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('sparkles', 14), '网关与组网' ]),
 					this.refs.kpiMgPill
 				]),
 				this.refs.kpiMgVal,
@@ -508,50 +540,55 @@ return view.extend({
 
 		// ===== Layer 2: 2x3 Service Monitoring Matrix =====
 		var svcGrid = E('div', { 'class': 'n1-svc-grid' }, SERVICES.map(function(svc) {
-			var dot = E('span', { 'class': 'n1-dot' });
+			var dot = E('span', { 'class': 'n1-dot', 'aria-hidden': 'true' });
 			var runSw = n1api.runningSwitch(svc.id, {
 				initial: false,
-				onChanged: function() { self.refresh(); }
+				onChanged: function() { self.refresh(false); }
 			});
-			var enableChk = E('input', {
-				'type': 'checkbox',
-				'change': function() { self.handleAutostartToggle(svc, enableChk); }
+			var autoSw = n1api.makeSwitch({
+				initial: false,
+				neutral: true,
+				onLabel: '自启开',
+				offLabel: '自启关',
+				ariaLabel: svc.title + ' 开机自启',
+				onToggle: function(wantEnable, setState, btnEl) {
+					self.handleAutostartToggle(svc, wantEnable, setState, btnEl);
+				}
 			});
-			var rssText = E('span', { 'class': 'n1-mono', 'style': 'font-size:82%' }, '—');
-			var rssBar = E('div', { 'class': 'n1-bar-slim-fill', 'style': 'width:0%' });
+			var rssText = E('span', { 'class': 'n1-svc-rss-text' }, '—');
+			var rssBar = makeProgressBar(svc.title + ' 内存占比');
 			var portsWrap = E('div', { 'class': 'n1-svc-ports' });
 			var summary = E('div', { 'class': 'n1-svc-summary' }, '载入中…');
 
-			var card = E('div', { 'class': 'n1-svc-card' }, [
+			var card = E('article', { 'class': 'n1-svc-card', 'aria-label': svc.title + ' 服务卡片' }, [
 				E('div', { 'class': 'n1-svc-head' }, [
 					E('div', { 'class': 'n1-svc-name-wrap' }, [
-						E('div', { 'class': 'n1-svc-name' }, [ dot, E('span', {}, svc.title) ]),
+						E('div', { 'class': 'n1-svc-name' }, [ dot, n1api.icon(svc.icon, 15), E('span', {}, svc.title) ]),
 						E('div', { 'class': 'n1-svc-sub' }, svc.desc)
 					])
 				]),
 				E('div', { 'class': 'n1-svc-toggles' }, [
 					runSw.el,
-					E('label', { 'class': 'n1-auto-toggle', 'title': '设置 OpenWrt 开机自动启动' }, [
-						enableChk,
-						E('span', {}, '开机自启')
-					])
+					autoSw.el
 				]),
 				E('div', { 'class': 'n1-svc-rss' }, [
 					rssText,
-					E('div', { 'class': 'n1-bar-slim' }, [ rssBar ])
+					rssBar.track
 				]),
 				portsWrap,
 				summary,
 				E('div', { 'class': 'n1-svc-foot' }, [
 					E('button', {
 						'type': 'button',
-						'class': 'btn cbi-button cbi-button-action n1-btn-sm',
+						'class': 'n1-btn n1-btn-sm has-icon',
+						'aria-label': '重启 ' + svc.title,
 						'click': function() { self.handleRestartSvc(svc); }
-					}, '重启'),
+					}, [ n1api.icon('restart', 13), '重启' ]),
 					E('a', {
-						'class': 'n1-cfg-link',
-						'href': tabHref(svc.tab)
-					}, '配置 →')
+						'class': 'n1-btn n1-btn-sm n1-btn-link',
+						'href': tabHref(svc.tab),
+						'aria-label': '前往 ' + svc.title + ' 配置页'
+					}, [ '前往配置', n1api.icon('chevron-right', 14) ])
 				])
 			]);
 
@@ -559,7 +596,7 @@ return view.extend({
 				card: card,
 				dot: dot,
 				runSw: runSw,
-				enableChk: enableChk,
+				autoSw: autoSw,
 				rssText: rssText,
 				rssBar: rssBar,
 				portsWrap: portsWrap,
@@ -579,28 +616,27 @@ return view.extend({
 		this.refs.topo.cf = makeHop('cloudflared', 'HA');
 		this.refs.topo.magpie = makeHop('magpie', ':3425/:3430');
 
-		this.refs.wdTs = E('span', { 'class': 'n1-muted n1-num', 'style': 'font-size:84%' }, '最近探活：—');
-		this.refs.wdPill = E('span', { 'class': 'n1-pill' }, '…');
-		this.refs.wdDetail = E('div', { 'class': 'n1-mono', 'style': 'font-size:84%' }, '—');
+		this.refs.wdTs = E('span', { 'class': 'n1-muted n1-num' }, '最近探活：—');
+		this.refs.wdPill = E('span', { 'class': 'n1-pill' }, '载入中');
+		this.refs.wdDetail = E('div', { 'class': 'n1-mono n1-text-secondary' }, '—');
 		this.refs.cronWrap = E('div', { 'class': 'n1-cron-list' });
 		this.refs.eventLog = E('pre', { 'class': 'n1-event-list' }, '载入中…');
 
 		var bottomGrid = E('div', { 'class': 'n1-bottom-grid' }, [
-			// Left Column: Topology Status Bar
-			E('div', { 'class': 'n1-panel' }, [
+			E('section', { 'class': 'n1-panel', 'aria-label': '主链路拓扑状态' }, [
 				E('div', { 'class': 'n1-panel-head' }, [
-					E('h3', {}, '主链路拓扑状态'),
-					E('span', { 'class': 'n1-muted', 'style': 'font-size:82%' }, '每跳实时健康探测')
+					E('h3', {}, [ n1api.icon('network', 16), '主链路拓扑状态' ]),
+					E('span', { 'class': 'n1-muted' }, '逐跳健康探测')
 				]),
 				E('div', { 'class': 'n1-topo-group' }, [
 					E('div', { 'class': 'n1-topo-title' }, '内网 DNS 与透明代理链路'),
 					E('div', { 'class': 'n1-topo-chain' }, [
 						this.refs.topo.lan.wrap,
-						E('span', { 'class': 'n1-topo-arrow' }, '→'),
+						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
 						this.refs.topo.mosdns.wrap,
-						E('span', { 'class': 'n1-topo-arrow' }, '→'),
+						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
 						this.refs.topo.tproxy.wrap,
-						E('span', { 'class': 'n1-topo-arrow' }, '→'),
+						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
 						this.refs.topo.mihomo.wrap
 					])
 				]),
@@ -608,20 +644,19 @@ return view.extend({
 					E('div', { 'class': 'n1-topo-title' }, '公网穿透与 AI 模型网关链路'),
 					E('div', { 'class': 'n1-topo-chain' }, [
 						this.refs.topo.pub.wrap,
-						E('span', { 'class': 'n1-topo-arrow' }, '→'),
+						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
 						this.refs.topo.cf.wrap,
-						E('span', { 'class': 'n1-topo-arrow' }, '→'),
+						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
 						this.refs.topo.magpie.wrap
 					])
 				])
 			]),
-			// Right Column: Watchdog Heartbeat & Event Stream
-			E('div', { 'class': 'n1-panel' }, [
+			E('section', { 'class': 'n1-panel', 'aria-label': 'Watchdog 心跳与事件流' }, [
 				E('div', { 'class': 'n1-panel-head' }, [
-					E('h3', {}, 'Watchdog 心跳与近期事件流'),
+					E('h3', {}, [ n1api.icon('terminal', 16), 'Watchdog 心跳与事件流' ]),
 					E('div', { 'class': 'n1-inline-row' }, [
 						this.refs.wdPill,
-						E('a', { 'class': 'n1-cfg-link', 'href': tabHref('ops') }, '完整日志 →')
+						E('a', { 'class': 'n1-btn n1-btn-sm n1-btn-link', 'href': tabHref('ops') }, [ '完整日志', n1api.icon('chevron-right', 14) ])
 					])
 				]),
 				E('div', { 'class': 'n1-inline-row', 'style': 'justify-content:space-between' }, [
@@ -633,36 +668,43 @@ return view.extend({
 			])
 		]);
 
-		var node = E('div', { 'class': 'cbi-map' }, [
-			n1api.baseStyle(),
+		var node = E('div', { 'class': 'cbi-map n1-app' }, [
 			n1api.dashboardCss(),
-			E('div', { 'class': 'n1-dash-head' }, [
-				E('h2', {}, 'N1 旁路由 — 实时监控台'),
-				E('div', { 'class': 'n1-dash-tools' }, [
+			n1api.pageHeader({
+				icon: 'activity',
+				title: 'N1 旁路由实时监控台',
+				subtitle: '查看 6 项核心服务的实时负载、链路健康、Watchdog 心跳与定时任务状态。',
+				actions: [
 					this.refs.lastTs,
 					this.refs.updBadge,
+					E('label', { 'for': refreshSelectId, 'class': 'n1-sr-only' }, '自动刷新频率'),
+					refreshSelect,
 					E('button', {
-						'class': 'btn cbi-button cbi-button-apply n1-btn-sm',
-						'click': function(ev) { self.handleUpdate(ev); }
-					}, '更新规则与订阅'),
+						'type': 'button',
+						'class': 'n1-btn has-icon',
+						'click': function() { self.refresh(true); }
+					}, [ this.refs.refreshIcon, '刷新' ]),
 					E('button', {
-						'class': 'btn cbi-button cbi-button-action n1-btn-sm',
+						'type': 'button',
+						'class': 'n1-btn has-icon',
 						'click': function(ev) { self.handleWatchdogRun(ev); }
-					}, 'Watchdog 自检'),
+					}, [ n1api.icon('shield', 15), '运行自检' ]),
 					E('button', {
-						'class': 'btn cbi-button n1-btn-sm',
-						'click': function() { self.refresh(); }
-					}, '刷新'),
-					refreshSelect
-				])
-			]),
+						'type': 'button',
+						'class': 'n1-btn n1-btn-primary has-icon',
+						'click': function(ev) { self.handleUpdate(ev); }
+					}, [ n1api.icon('download', 15), '更新规则与订阅' ])
+				]
+			}),
 			this.refs.errBox,
 			kpiGrid,
-			E('div', { 'class': 'n1-section-bar' }, [
-				E('h3', {}, '核心服务矩阵（6 模块实时启停与自启）'),
-				E('span', { 'class': 'n1-muted', 'style': 'font-size:84%' }, '「运行中」控制当前启停，「开机自启」控制路由器重启后是否拉起')
+			E('section', { 'aria-label': '核心服务矩阵' }, [
+				E('div', { 'class': 'n1-section-head' }, [
+					E('h3', { 'class': 'n1-section-title' }, [ n1api.icon('server', 17), '核心服务矩阵' ]),
+					E('span', { 'class': 'n1-muted' }, '左侧开关控制当前启停，右侧开关控制开机自启')
+				]),
+				svcGrid
 			]),
-			svcGrid,
 			bottomGrid
 		]);
 

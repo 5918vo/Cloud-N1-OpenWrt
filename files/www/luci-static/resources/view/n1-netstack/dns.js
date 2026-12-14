@@ -4,13 +4,13 @@
 
 /*
  * Tab 2: DNS 与分流（mosdns）
- * 展示 metrics 缓存指标与规则表；支持结构化参数配置、自定义规则编辑、原始 YAML 进阶编辑与内置 DNS 诊断。
+ * 实时缓存指标、规则表、DNS 诊断、核心参数、自定义分流规则与原始 YAML 预检编辑。
  */
 
 var CACHE_TAGS = [
-	{ id: 'cache_cn',       title: '国内缓存 (cache_cn)' },
-	{ id: 'cache_global',   title: '境外缓存 (cache_global)' },
-	{ id: 'cache_fallback', title: '兜底缓存 (cache_fallback)' }
+	{ id: 'cache_cn',       title: '国内缓存',   tag: 'cache_cn' },
+	{ id: 'cache_global',   title: '境外缓存',   tag: 'cache_global' },
+	{ id: 'cache_fallback', title: '兜底缓存',   tag: 'cache_fallback' }
 ];
 
 return view.extend({
@@ -21,9 +21,12 @@ return view.extend({
 		return n1api.call('dns-info');
 	},
 
-	reloadData: function() {
+	reloadData: function(showSpin) {
 		var self = this;
+		var iconEl = this.refs.refreshIcon;
+		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
 		return n1api.call('dns-info').then(function(d) {
+			if (iconEl) iconEl.classList.remove('n1-spin');
 			self.data = d;
 			self.populate();
 			return d;
@@ -33,7 +36,7 @@ return view.extend({
 	populate: function() {
 		var d = this.data || {};
 		if (!d.ok) {
-			n1api.toast('加载 mosdns 状态失败：' + (d.message || '未知错误'), 'danger');
+			n1api.toast('无法加载 mosdns 状态：' + (d.message || '请检查服务运行状态并重试'), 'danger');
 			return;
 		}
 
@@ -51,26 +54,43 @@ return view.extend({
 			if (!ref) return;
 			if (!metrics.reachable) {
 				ref.rate.textContent = '不可达';
+				ref.rate.className = 'n1-pill bad';
 				ref.detail.textContent = '127.0.0.1:9090/metrics 未响应';
 				return;
 			}
-			ref.rate.textContent = (typeof m.hit_rate === 'number' ? m.hit_rate.toFixed(1) : '0.0') + '%';
-			ref.detail.textContent = '查询 ' + (m.query_total || 0)
-				+ ' · 命中 ' + (m.hit_total || 0)
-				+ '（惰性 ' + (m.lazy_hit_total || 0) + '）'
-				+ ' · 条目 ' + (m.size_current || 0);
+			var rateNum = typeof m.hit_rate === 'number' ? m.hit_rate : 0;
+			ref.rate.textContent = rateNum.toFixed(1) + '%';
+			ref.rate.className = 'n1-pill ' + (rateNum >= 50 ? 'ok' : 'info');
+			ref.detail.textContent = '查询 ' + n1api.fmtNum(m.query_total || 0)
+				+ ' · 命中 ' + n1api.fmtNum(m.hit_total || 0)
+				+ '（惰性 ' + n1api.fmtNum(m.lazy_hit_total || 0) + '）'
+				+ ' · 条目 ' + n1api.fmtNum(m.size_current || 0);
 		});
 
 		this.refs.ruleTbody.innerHTML = '';
-		(d.rule_files || []).forEach(function(rf) {
-			self.refs.ruleTbody.appendChild(E('tr', {}, [
-				E('td', { 'class': 'n1-mono' }, rf.name),
-				E('td', {}, rf.desc || ''),
-				E('td', { 'class': 'n1-mono' }, rf.exists ? String(rf.lines) : '缺失'),
-				E('td', { 'class': 'n1-mono' }, rf.exists ? n1api.fmtBytes(rf.bytes) : '—'),
-				E('td', { 'class': 'n1-mono' }, rf.updated_at || '—')
+		var ruleFiles = d.rule_files || [];
+		if (!ruleFiles.length) {
+			this.refs.ruleTbody.appendChild(E('tr', {}, [
+				E('td', { 'colspan': '5' }, [
+					n1api.emptyState({
+						icon: 'dns',
+						title: '暂无规则文件记录',
+						desc: '可前往总览页点击「更新规则与订阅」拉取最新分流规则。'
+					})
+				])
 			]));
-		});
+		}
+		else {
+			ruleFiles.forEach(function(rf) {
+				self.refs.ruleTbody.appendChild(E('tr', {}, [
+					E('td', { 'class': 'n1-mono' }, rf.name),
+					E('td', {}, rf.desc || '—'),
+					E('td', { 'class': 'n1-mono' }, rf.exists ? n1api.fmtNum(rf.lines) : E('span', { 'class': 'n1-pill warn' }, '缺失')),
+					E('td', { 'class': 'n1-mono' }, rf.exists ? n1api.fmtBytes(rf.bytes) : '—'),
+					E('td', { 'class': 'n1-mono n1-muted' }, rf.updated_at || '—')
+				]));
+			});
+		}
 
 		var cfg = d.config || {};
 		this.refs.listen.value = cfg.listen || '0.0.0.0:53';
@@ -94,6 +114,7 @@ return view.extend({
 
 	handleSaveConfig: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var payload = {
 			listen: (this.refs.listen.value || '').trim(),
 			log_level: this.refs.logLevel.value,
@@ -108,98 +129,120 @@ return view.extend({
 			estgoss_ecs_subnet: (this.refs.estgossSubnet.value || '').trim()
 		};
 
-		n1api.confirm('保存 mosdns 核心配置',
-			'将按 4 步防改坏事务校验 YAML、留存 .bak 备份、平滑重启 mosdns 并验证 53 端口存活（失败自动回滚）。确认继续？',
-			'校验并生效', 'cbi-button-apply',
+		n1api.confirm(
+			'保存 mosdns 核心配置？',
+			'系统会先校验 YAML 语法并保留 .bak 备份，随后平滑重启 mosdns 并验证 53 端口存活；若探测失败会自动回滚。',
+			'校验并保存',
+			'primary',
 			function() {
-				ev.target.disabled = true;
+				btn.disabled = true;
 				n1api.callJson('dns-save-config', payload).then(function(res) {
-					n1api.toast(res.message || (res.ok ? '已保存' : '保存失败'), res.ok ? 'info' : 'danger');
-					if (res.ok) return self.reloadData();
+					n1api.toast(res.message || (res.ok ? 'mosdns 配置已保存' : '保存失败，请检查参数格式'), res.ok ? 'ok' : 'danger');
+					if (res.ok) return self.reloadData(false);
 				}).then(function() {
-					ev.target.disabled = false;
+					btn.disabled = false;
 				});
-			});
+			}
+		);
 	},
 
 	handleSaveRules: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var payload = {
 			blacklist: this.refs.blacklist.value || '',
 			custom_cn: this.refs.customCn.value || '',
 			custom_gfw: this.refs.customGfw.value || ''
 		};
 
-		n1api.confirm('保存自定义分流规则',
-			'将校验 blacklist.txt / custom_cn.txt / custom_gfw.txt 语法并平滑重启 mosdns（自动挂载规则集并在失败时回滚）。确认保存？',
-			'校验并保存', 'cbi-button-apply',
+		n1api.confirm(
+			'保存自定义分流规则？',
+			'将校验 blacklist.txt、custom_cn.txt 与 custom_gfw.txt 语法并平滑重启 mosdns，异常时自动回滚。',
+			'校验并保存规则',
+			'primary',
 			function() {
-				ev.target.disabled = true;
+				btn.disabled = true;
 				n1api.callJson('dns-save-rules', payload).then(function(res) {
-					n1api.toast(res.message || (res.ok ? '规则已保存' : '保存失败'), res.ok ? 'info' : 'danger');
-					if (res.ok) return self.reloadData();
+					n1api.toast(res.message || (res.ok ? '自定义规则已保存' : '规则保存失败，请检查域名语法'), res.ok ? 'ok' : 'danger');
+					if (res.ok) return self.reloadData(false);
 				}).then(function() {
-					ev.target.disabled = false;
+					btn.disabled = false;
 				});
-			});
+			}
+		);
 	},
 
 	handleSaveRaw: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var content = this.refs.rawYaml.value || '';
 
-		n1api.confirm('应用原始 config.yaml',
-			'将先通过 mosdns config conv 校验 YAML 结构与必要插件，再原子替换并验证 53 端口存活（失败自动回滚）。确认应用？',
-			'校验并应用', 'cbi-button-apply',
+		n1api.confirm(
+			'应用原始 config.yaml？',
+			'应用前会通过 mosdns config conv 校验结构与插件依赖，替换后验证 53 端口存活，失败则自动回滚。',
+			'校验并应用',
+			'primary',
 			function() {
-				ev.target.disabled = true;
+				btn.disabled = true;
 				n1api.callJson('dns-save-raw', { content: content }).then(function(res) {
-					n1api.toast(res.message || (res.ok ? '已应用' : '应用失败'), res.ok ? 'info' : 'danger');
-					if (res.ok) return self.reloadData();
+					n1api.toast(res.message || (res.ok ? '原始 YAML 已生效' : 'YAML 校验失败，已拒绝写入'), res.ok ? 'ok' : 'danger');
+					if (res.ok) return self.reloadData(false);
 				}).then(function() {
-					ev.target.disabled = false;
+					btn.disabled = false;
 				});
-			});
+			}
+		);
 	},
 
 	handleRestoreDefault: function(ev) {
 		var self = this;
-		n1api.confirm('恢复默认 mosdns 模板',
-			'将使用固件内置模板覆盖当前 config.yaml（原文件保留为 config.yaml.bak），并重启验证 53 端口存活。确认恢复？',
-			'确认恢复默认', 'cbi-button-reset',
+		var btn = ev.currentTarget;
+		n1api.confirm(
+			'恢复 mosdns 默认模板？',
+			'当前 config.yaml 会被备份为 config.yaml.bak，并替换为固件内置默认模板，随后重启验证 53 端口存活。',
+			'恢复默认模板',
+			'danger',
 			function() {
-				ev.target.disabled = true;
+				btn.disabled = true;
 				n1api.call('dns-restore-default').then(function(res) {
-					n1api.toast(res.message || (res.ok ? '已恢复默认模板' : '恢复失败'), res.ok ? 'info' : 'danger');
-					if (res.ok) return self.reloadData();
+					n1api.toast(res.message || (res.ok ? '已恢复默认模板' : '恢复失败，请查看日志'), res.ok ? 'ok' : 'danger');
+					if (res.ok) return self.reloadData(false);
 				}).then(function() {
-					ev.target.disabled = false;
+					btn.disabled = false;
 				});
-			});
+			}
+		);
 	},
 
 	handleQuery: function(ev) {
 		var self = this;
+		var btn = ev.currentTarget;
 		var domain = (this.refs.diagDomain.value || '').trim();
 		if (!domain) {
-			n1api.toast('请输入要诊断的域名', 'warning');
+			this.refs.diagDomain.setAttribute('aria-invalid', 'true');
+			this.refs.diagErr.textContent = '请输入要诊断的域名，例如 www.google.com';
+			this.refs.diagErr.style.display = '';
+			this.refs.diagDomain.focus();
 			return;
 		}
-		ev.target.disabled = true;
-		this.refs.diagOut.textContent = '正在向 127.0.0.1:53 查询 ' + domain + ' (A & AAAA)…';
+		this.refs.diagDomain.removeAttribute('aria-invalid');
+		this.refs.diagErr.style.display = 'none';
+
+		btn.disabled = true;
+		this.refs.diagOut.textContent = '正在向 127.0.0.1:53 查询 ' + domain + '（A 与 AAAA）…';
 		n1api.call('dns-query', [ domain ]).then(function(res) {
 			if (!res.ok) {
-				self.refs.diagOut.textContent = '查询失败：' + (res.message || '未知错误');
+				self.refs.diagOut.textContent = '查询失败：' + (res.message || '请确认 mosdns 正在运行');
 				return;
 			}
 			var lines = [
 				'查询目标：' + res.domain + ' @ ' + res.server,
-				'A    记录 (' + res.latency_a_ms + ' ms): ' + ((res.a && res.a.length) ? res.a.join(', ') : '（无记录）'),
-				'AAAA 记录 (' + res.latency_aaaa_ms + ' ms): ' + ((res.aaaa && res.aaaa.length) ? res.aaaa.join(', ') : '（无记录 / 已屏蔽）')
+				'A    记录 (' + res.latency_a_ms + ' ms)：' + ((res.a && res.a.length) ? res.a.join(', ') : '（无记录）'),
+				'AAAA 记录 (' + res.latency_aaaa_ms + ' ms)：' + ((res.aaaa && res.aaaa.length) ? res.aaaa.join(', ') : '（无记录或已屏蔽）')
 			];
 			self.refs.diagOut.textContent = lines.join('\n');
 		}).then(function() {
-			ev.target.disabled = false;
+			btn.disabled = false;
 		});
 	},
 
@@ -208,191 +251,276 @@ return view.extend({
 		this.data = initialData || {};
 		this.refs = { metrics: {} };
 
+		var ids = {
+			diag: n1api.uid('dns-diag'),
+			diagErr: n1api.uid('dns-diag-err'),
+			listen: n1api.uid('dns-listen'),
+			logLevel: n1api.uid('dns-loglvl'),
+			cnUp: n1api.uid('dns-cnup'),
+			glUp: n1api.uid('dns-glup'),
+			ttlCn: n1api.uid('dns-ttlcn'),
+			ttlGl: n1api.uid('dns-ttlgl'),
+			ttlFb: n1api.uid('dns-ttlfb'),
+			ecsSub: n1api.uid('dns-ecssub'),
+			bl: n1api.uid('dns-bl'),
+			ccn: n1api.uid('dns-ccn'),
+			cgfw: n1api.uid('dns-cgfw'),
+			raw: n1api.uid('dns-raw')
+		};
+
+		this.refs.refreshIcon = n1api.icon('refresh', 15);
+		this.refs.runSw = n1api.runningSwitch('mosdns', {
+			prefix: 'mosdns',
+			initial: false,
+			onChanged: function() { self.reloadData(false); }
+		});
+		this.refs.svcMeta = E('span', { 'class': 'n1-mod-meta' }, '');
+
 		var metricCards = E('div', { 'class': 'n1-grid-3' }, CACHE_TAGS.map(function(ct) {
-			var rate = E('span', { 'class': 'label success' }, '—');
-			var detail = E('div', { 'class': 'n1-mono n1-muted', 'style': 'margin-top:6px' }, '—');
+			var rate = E('span', { 'class': 'n1-pill info' }, '—');
+			var detail = E('div', { 'class': 'n1-mono n1-muted' }, '—');
 			self.refs.metrics[ct.id] = { rate: rate, detail: detail };
-			return E('div', { 'class': 'n1-card' }, [
-				E('div', { 'class': 'n1-card-head' }, [
-					E('strong', {}, ct.title),
+			return E('div', { 'class': 'n1-subcard' }, [
+				E('div', { 'class': 'n1-subcard-head' }, [
+					E('span', { 'class': 'n1-subcard-title' }, ct.title),
 					rate
 				]),
+				E('span', { 'class': 'n1-mono n1-muted' }, ct.tag),
 				detail
 			]);
 		}));
 
 		this.refs.ruleTbody = E('tbody', {});
 
-		this.refs.listen = E('input', { 'type': 'text', 'class': 'cbi-input-text' });
-		this.refs.logLevel = E('select', { 'class': 'cbi-input-select' }, [
+		this.refs.listen = E('input', { 'id': ids.listen, 'type': 'text', 'class': 'n1-input is-mono n1-input-md', 'placeholder': '0.0.0.0:53' });
+		this.refs.logLevel = E('select', { 'id': ids.logLevel, 'class': 'n1-select n1-select-auto' }, [
 			E('option', { 'value': 'debug' }, 'debug'),
 			E('option', { 'value': 'info' }, 'info'),
 			E('option', { 'value': 'warn' }, 'warn'),
 			E('option', { 'value': 'error' }, 'error')
 		]);
-		this.refs.cnUpstreams = E('textarea', { 'class': 'n1-textarea', 'style': 'min-height:70px' });
-		this.refs.globalUpstreams = E('textarea', { 'class': 'n1-textarea', 'style': 'min-height:70px' });
-		this.refs.ttlCn = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '60', 'max': '604800' });
-		this.refs.ttlGlobal = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '60', 'max': '604800' });
-		this.refs.ttlFallback = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '60', 'max': '604800' });
+		this.refs.cnUpstreams = E('textarea', { 'id': ids.cnUp, 'class': 'n1-textarea n1-textarea-sm', 'placeholder': 'https://dns.alidns.com/dns-query' });
+		this.refs.globalUpstreams = E('textarea', { 'id': ids.glUp, 'class': 'n1-textarea n1-textarea-sm', 'placeholder': 'https://dns.google/dns-query' });
+		this.refs.ttlCn = E('input', { 'id': ids.ttlCn, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '60', 'max': '604800' });
+		this.refs.ttlGlobal = E('input', { 'id': ids.ttlGl, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '60', 'max': '604800' });
+		this.refs.ttlFallback = E('input', { 'id': ids.ttlFb, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '60', 'max': '604800' });
 		this.refs.blockGfwAaaa = E('input', { 'type': 'checkbox' });
 		this.refs.blockBiliAaaa = E('input', { 'type': 'checkbox' });
 		this.refs.estgossEcs = E('input', { 'type': 'checkbox' });
-		this.refs.estgossSubnet = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '120.233.0.0/16' });
-
-		this.refs.blacklist = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个域名，如 pcdn.bilivideo.com' });
-		this.refs.customCn = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个强制走国内直连的域名' });
-		this.refs.customGfw = E('textarea', { 'class': 'n1-textarea', 'placeholder': '每行一个强制走境外代理的域名' });
-		this.refs.rawYaml = E('textarea', { 'class': 'n1-textarea-lg' });
-
-		this.refs.diagDomain = E('input', {
+		this.refs.estgossSubnet = E('input', {
+			'id': ids.ecsSub,
 			'type': 'text',
-			'class': 'cbi-input-text',
+			'class': 'n1-input is-mono n1-input-md',
+			'aria-label': 'ECS 子网 CIDR',
+			'placeholder': '120.233.0.0/16'
+		});
+
+		this.refs.blacklist = E('textarea', { 'id': ids.bl, 'class': 'n1-textarea', 'placeholder': 'pcdn.bilivideo.com' });
+		this.refs.customCn = E('textarea', { 'id': ids.ccn, 'class': 'n1-textarea', 'placeholder': 'example.cn' });
+		this.refs.customGfw = E('textarea', { 'id': ids.cgfw, 'class': 'n1-textarea', 'placeholder': 'openai.com' });
+		this.refs.rawYaml = E('textarea', { 'id': ids.raw, 'class': 'n1-textarea n1-textarea-lg', 'spellcheck': 'false' });
+
+		this.refs.diagErr = E('div', { 'id': ids.diagErr, 'class': 'n1-field-error', 'style': 'display:none' }, '');
+		this.refs.diagDomain = E('input', {
+			'id': ids.diag,
+			'type': 'text',
+			'class': 'n1-input is-mono',
 			'value': 'www.baidu.com',
-			'placeholder': '输入域名，例如 www.google.com',
-			'style': 'min-width:240px'
+			'placeholder': 'www.google.com',
+			'aria-describedby': ids.diagErr,
+			'keydown': function(ev) {
+				if (ev.key === 'Enter') {
+					ev.preventDefault();
+					self.refs.diagBtn.click();
+				}
+			}
 		});
-		this.refs.diagOut = E('pre', { 'class': 'n1-log', 'style': 'max-height:10em;margin-top:8px' }, '输入域名并点击查询，检测 127.0.0.1:53 的 A / AAAA 解析结果与耗时。');
+		this.refs.diagBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-btn n1-btn-primary has-icon',
+			'click': function(ev) { self.handleQuery(ev); }
+		}, [ n1api.icon('search', 15), '查询解析' ]);
 
-		this.refs.runSw = n1api.runningSwitch('mosdns', {
-			prefix: 'mosdns',
-			initial: false,
-			onChanged: function() { self.reloadData(); }
-		});
-		this.refs.svcMeta = E('span', { 'class': 'n1-muted n1-mono' }, '');
+		this.refs.diagOut = E('pre', { 'class': 'n1-log', 'aria-live': 'polite' },
+			'输入域名并点击「查询解析」，检测 127.0.0.1:53 的 A 与 AAAA 返回及耗时。');
 
-		var node = E('div', { 'class': 'cbi-map' }, [
-			n1api.baseStyle(),
+		var node = E('div', { 'class': 'cbi-map n1-app' }, [
 			n1api.dashboardCss(),
-			E('h2', {}, 'DNS 与分流（mosdns）'),
+			n1api.pageHeader({
+				icon: 'dns',
+				title: 'DNS 与分流（mosdns）',
+				subtitle: '查看缓存命中率与规则状态，调整国内外 DoH 上游、分流清单或执行本地 53 解析诊断。',
+				actions: [
+					E('button', {
+						'type': 'button',
+						'class': 'n1-btn has-icon',
+						'click': function() { self.reloadData(true); }
+					}, [ this.refs.refreshIcon, '刷新状态' ])
+				]
+			}),
 
 			E('div', { 'class': 'n1-mod-bar' }, [
-				E('div', { 'class': 'n1-mod-bar-item' }, [
+				E('div', { 'class': 'n1-mod-bar-left' }, [
 					this.refs.runSw.el,
 					this.refs.svcMeta
 				]),
-				E('div', { 'class': 'n1-mod-bar-item' }, [
+				E('div', { 'class': 'n1-mod-bar-right' }, [
+					E('span', { 'class': 'n1-muted' }, '配置变更采用预检 + 备份 + 53 端口存活校验事务')
+				])
+			]),
+
+			E('section', { 'class': 'n1-section', 'aria-label': '实时缓存指标与规则状态' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, '实时缓存指标'),
+						E('p', { 'class': 'n1-section-desc' }, '采集自本地 Prometheus 端点 127.0.0.1:9090/metrics。')
+					]),
 					E('button', {
 						'type': 'button',
-						'class': 'btn cbi-button n1-btn-sm',
-						'click': function() { self.reloadData(); }
-					}, '刷新状态')
-				])
-			]),
-
-			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'class': 'n1-card-head' }, [
-					E('h3', { 'style': 'margin:0' }, '实时缓存指标（127.0.0.1:9090/metrics）'),
-					E('button', { 'class': 'btn cbi-button', 'click': function() { self.reloadData(); } }, '刷新指标')
+						'class': 'n1-btn n1-btn-sm has-icon',
+						'click': function() { self.reloadData(true); }
+					}, [ n1api.icon('refresh', 13), '刷新指标' ])
 				]),
 				metricCards,
-				E('h3', {}, '规则文件状态'),
-				E('table', { 'class': 'n1-table' }, [
-					E('thead', {}, [
-						E('tr', {}, [
-							E('th', {}, '文件'),
-							E('th', {}, '用途'),
-							E('th', {}, '行数'),
-							E('th', {}, '大小'),
-							E('th', {}, '更新时间')
-						])
-					]),
-					this.refs.ruleTbody
+				E('div', { 'class': 'n1-table-wrap' }, [
+					E('table', { 'class': 'n1-table' }, [
+						E('thead', {}, [
+							E('tr', {}, [
+								E('th', {}, '规则文件'),
+								E('th', {}, '用途'),
+								E('th', {}, '行数'),
+								E('th', {}, '大小'),
+								E('th', {}, '更新时间')
+							])
+						]),
+						this.refs.ruleTbody
+					])
 				])
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '内置 DNS 诊断（直查 127.0.0.1:53）'),
-				E('div', { 'class': 'n1-inline-row' }, [
-					this.refs.diagDomain,
-					E('button', {
-						'class': 'btn cbi-button cbi-button-action',
-						'click': function(ev) { self.handleQuery(ev); }
-					}, '查询 A / AAAA'),
-					E('button', {
-						'class': 'btn cbi-button',
-						'click': function() { self.refs.diagDomain.value = 'www.google.com'; }
-					}, '测试 google.com'),
-					E('button', {
-						'class': 'btn cbi-button',
-						'click': function() { self.refs.diagDomain.value = 'upos-sz-estgoss.bilivideo.com'; }
-					}, '测试 B 站 CDN')
+			E('section', { 'class': 'n1-section', 'aria-label': '内置 DNS 诊断' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, '内置 DNS 诊断'),
+						E('p', { 'class': 'n1-section-desc' }, '直查 127.0.0.1:53，验证国内外分流结果与 AAAA 过滤策略。')
+					])
+				]),
+				E('div', { 'class': 'n1-field-body' }, [
+					E('label', { 'for': ids.diag, 'class': 'n1-sr-only' }, '诊断域名'),
+					E('div', { 'class': 'n1-inline-row' }, [
+						this.refs.diagDomain,
+						this.refs.diagBtn,
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn',
+							'click': function() { self.refs.diagDomain.value = 'www.google.com'; self.refs.diagDomain.focus(); }
+						}, '填入 google.com'),
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn',
+							'click': function() { self.refs.diagDomain.value = 'upos-sz-estgoss.bilivideo.com'; self.refs.diagDomain.focus(); }
+						}, '填入 B 站 CDN')
+					]),
+					this.refs.diagErr
 				]),
 				this.refs.diagOut
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, 'mosdns 核心参数配置'),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '监听地址与端口'), this.refs.listen ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '日志级别'), this.refs.logLevel ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '国内 DoH 上游（每行 1 条）'), this.refs.cnUpstreams ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, '境外 DoH 上游（每行 1 条）'), this.refs.globalUpstreams ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, 'cache_cn 惰性 TTL（秒）'), this.refs.ttlCn ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, 'cache_global 惰性 TTL（秒）'), this.refs.ttlGlobal ]),
-				E('div', { 'class': 'n1-form-row' }, [ E('label', {}, 'cache_fallback 惰性 TTL（秒）'), this.refs.ttlFallback ]),
-				E('div', { 'class': 'n1-form-row' }, [
-					E('label', {}, 'IPv6 AAAA 过滤开关'),
-					E('div', { 'style': 'display:flex;flex-direction:column;gap:6px' }, [
-						E('label', { 'class': 'n1-switch' }, [ this.refs.blockGfwAaaa, E('span', {}, '对 $gfw 境外域名屏蔽 AAAA（防 IPv6 绕过 IPv4 tproxy）') ]),
-						E('label', { 'class': 'n1-switch' }, [ this.refs.blockBiliAaaa, E('span', {}, '对 bilivideo.com 屏蔽 AAAA（优化 B 站视频流）') ])
+			E('section', { 'class': 'n1-section', 'aria-label': 'mosdns 核心参数' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, '核心参数配置'),
+						E('p', { 'class': 'n1-section-desc' }, '修改监听地址、上下游 DoH 与缓存策略，保存后自动平滑重启并校验端口。')
 					])
 				]),
-				E('div', { 'class': 'n1-form-row' }, [
-					E('label', {}, 'estgoss ECS 精准优化'),
-					E('div', { 'class': 'n1-inline-row' }, [
-						E('label', { 'class': 'n1-switch' }, [ this.refs.estgossEcs, E('span', {}, '启用 ECS') ]),
-						this.refs.estgossSubnet
-					])
+				E('div', { 'class': 'n1-form' }, [
+					n1api.formRow({ label: '监听地址与端口', forId: ids.listen, control: this.refs.listen }),
+					n1api.formRow({ label: '日志级别', forId: ids.logLevel, control: this.refs.logLevel }),
+					n1api.formRow({ label: '国内 DoH 上游', forId: ids.cnUp, control: this.refs.cnUpstreams, hint: '每行填写 1 个 DoH/DNS 上游地址。' }),
+					n1api.formRow({ label: '境外 DoH 上游', forId: ids.glUp, control: this.refs.globalUpstreams, hint: '每行填写 1 个境外加密上游地址。' }),
+					n1api.formRow({ label: '国内缓存惰性 TTL（秒）', forId: ids.ttlCn, control: this.refs.ttlCn }),
+					n1api.formRow({ label: '境外缓存惰性 TTL（秒）', forId: ids.ttlGl, control: this.refs.ttlGlobal }),
+					n1api.formRow({ label: '兜底缓存惰性 TTL（秒）', forId: ids.ttlFb, control: this.refs.ttlFallback }),
+					n1api.formRow({
+						label: 'IPv6 AAAA 过滤',
+						control: E('div', { 'class': 'n1-check-stack' }, [
+							E('label', { 'class': 'n1-check-label' }, [ this.refs.blockGfwAaaa, E('span', {}, '对境外分流域名（$gfw）屏蔽 AAAA，避免 IPv6 绕过 IPv4 tproxy') ]),
+							E('label', { 'class': 'n1-check-label' }, [ this.refs.blockBiliAaaa, E('span', {}, '对 bilivideo.com 屏蔽 AAAA，优化 B 站播放调度') ])
+						])
+					}),
+					n1api.formRow({
+						label: 'estgoss ECS 调度',
+						forId: ids.ecsSub,
+						control: E('div', { 'class': 'n1-inline-row' }, [
+							E('label', { 'class': 'n1-check-label' }, [ this.refs.estgossEcs, E('span', {}, '启用 ECS 子网附加') ]),
+							this.refs.estgossSubnet
+						])
+					})
 				]),
 				E('div', { 'class': 'n1-actions' }, [
 					E('button', {
-						'class': 'btn cbi-button cbi-button-apply',
+						'type': 'button',
+						'class': 'n1-btn n1-btn-primary has-icon',
 						'click': function(ev) { self.handleSaveConfig(ev); }
-					}, '校验并保存配置')
+					}, [ n1api.icon('save', 15), '校验并保存配置' ])
 				])
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '自定义分流规则编辑'),
+			E('section', { 'class': 'n1-section', 'aria-label': '自定义分流规则' }, [
+				E('div', { 'class': 'n1-section-header' }, [
+					E('div', {}, [
+						E('h3', {}, '自定义分流规则'),
+						E('p', { 'class': 'n1-section-desc' }, '每行填写一个域名后缀，支持以 # 开头添加注释。')
+					])
+				]),
 				E('div', { 'class': 'n1-grid-3' }, [
-					E('div', { 'class': 'n1-card' }, [
-						E('strong', {}, 'blacklist.txt（黑名单 / PCDN 拦截）'),
-						E('div', { 'class': 'n1-muted', 'style': 'margin:4px 0' }, '支持裸域名后缀匹配或 # 注释'),
+					E('div', { 'class': 'n1-subcard' }, [
+						E('label', { 'for': ids.bl, 'class': 'n1-subcard-title' }, 'blacklist.txt（拦截与去 PCDN）'),
+						E('span', { 'class': 'n1-field-hint' }, '匹配的域名直接返回空应答'),
 						this.refs.blacklist
 					]),
-					E('div', { 'class': 'n1-card' }, [
-						E('strong', {}, 'custom_cn.txt（强制国内直连）'),
-						E('div', { 'class': 'n1-muted', 'style': 'margin:4px 0' }, '追加挂载到 cn 域名集'),
+					E('div', { 'class': 'n1-subcard' }, [
+						E('label', { 'for': ids.ccn, 'class': 'n1-subcard-title' }, 'custom_cn.txt（强制国内直连）'),
+						E('span', { 'class': 'n1-field-hint' }, '追加挂载到 cn 域名集'),
 						this.refs.customCn
 					]),
-					E('div', { 'class': 'n1-card' }, [
-						E('strong', {}, 'custom_gfw.txt（强制境外代理）'),
-						E('div', { 'class': 'n1-muted', 'style': 'margin:4px 0' }, '追加挂载到 gfw 域名集'),
+					E('div', { 'class': 'n1-subcard' }, [
+						E('label', { 'for': ids.cgfw, 'class': 'n1-subcard-title' }, 'custom_gfw.txt（强制境外代理）'),
+						E('span', { 'class': 'n1-field-hint' }, '追加挂载到 gfw 域名集'),
 						this.refs.customGfw
 					])
 				]),
 				E('div', { 'class': 'n1-actions' }, [
 					E('button', {
-						'class': 'btn cbi-button cbi-button-apply',
+						'type': 'button',
+						'class': 'n1-btn n1-btn-primary has-icon',
 						'click': function(ev) { self.handleSaveRules(ev); }
-					}, '校验并保存自定义规则')
+					}, [ n1api.icon('save', 15), '校验并保存规则' ])
 				])
 			]),
 
-			E('div', { 'class': 'cbi-section' }, [
+			E('section', { 'class': 'n1-section', 'aria-label': '进阶 YAML 编辑' }, [
 				E('details', { 'class': 'n1-details' }, [
-					E('summary', {}, '进阶：在线编辑原始 mosdns/config.yaml'),
-					E('p', { 'class': 'n1-muted' }, '保存前会执行 mosdns config conv 严格校验，并保留 .bak 备份；若重启后 53 端口探测失败将自动回滚。'),
-					this.refs.rawYaml,
-					E('div', { 'class': 'n1-actions' }, [
-						E('button', {
-							'class': 'btn cbi-button cbi-button-apply',
-							'click': function(ev) { self.handleSaveRaw(ev); }
-						}, '校验并应用原始 YAML'),
-						E('button', {
-							'class': 'btn cbi-button cbi-button-reset',
-							'click': function(ev) { self.handleRestoreDefault(ev); }
-						}, '恢复默认模板')
+					E('summary', {}, [
+						E('span', { 'class': 'n1-details-chevron n1-icon', 'aria-hidden': 'true' }, [ n1api.icon('chevron-right', 15) ]),
+						'进阶：在线编辑原始 mosdns/config.yaml'
+					]),
+					E('div', { 'class': 'n1-details-body' }, [
+						E('label', { 'for': ids.raw, 'class': 'n1-field-hint' },
+							'应用前会执行 mosdns config conv 严格校验并备份 .bak；若重启后 53 端口不可达则自动回滚。'),
+						this.refs.rawYaml,
+						E('div', { 'class': 'n1-actions' }, [
+							E('button', {
+								'type': 'button',
+								'class': 'n1-btn n1-btn-primary has-icon',
+								'click': function(ev) { self.handleSaveRaw(ev); }
+							}, [ n1api.icon('save', 15), '校验并应用 YAML' ]),
+							E('button', {
+								'type': 'button',
+								'class': 'n1-btn n1-btn-danger-outline has-icon',
+								'click': function(ev) { self.handleRestoreDefault(ev); }
+							}, [ n1api.icon('restart', 15), '恢复默认模板' ])
+						])
 					])
 				])
 			])
