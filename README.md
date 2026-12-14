@@ -130,6 +130,22 @@ chmod +x /mnt/mmcblk2p4/model-gateway/bin/magpie
 - 二进制缺失时服务优雅跳过，不报错。防火墙沿用 `lan` 与 `tailscale0` 放行、`wan` 拒绝。
 - ⚠️ 映射到公网必须加 Cloudflare Access 或等效强鉴权，否则等于把管理台暴露出去。
 
+## Cloudflare Tunnel（cloudflared）
+
+25.12 固件内置 `cloudflared`（packages feed 的 `net/cloudflared`）；24.10 现网设备可直接 `opkg install cloudflared`。启动脚本 `/etc/init.d/cloudflared` 从持久化分区读 Token，**Token 不进固件、不进仓库**：
+
+```sh
+mkdir -p /mnt/mmcblk2p4/net-stack/cloudflared
+printf '%s' '<Tunnel Token>' > /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+chmod 600 /mnt/mmcblk2p4/net-stack/cloudflared/.tunnel-token
+/etc/init.d/cloudflared enable && /etc/init.d/cloudflared restart
+```
+
+- Token 以 `TUNNEL_TOKEN` 环境变量传入，不出现在 `ps` 命令行；Token 缺失或为空时服务安静退出，不报错也不反复重启。
+- 日志在 `/tmp/cloudflared.log`；连上 Tunnel 后可用 `logread -e cloudflared` 或该日志确认。
+- ⚠️ 把内网服务映射到公网时务必加 Cloudflare Access 或等效强鉴权，否则等于直接暴露。
+- ⚠️ 升级 `cloudflared` 包会覆盖 `/etc/init.d/cloudflared`，升级后需要把本仓库模板放回（或改回用 `/etc/config/cloudflared` 的 token 选项）。
+
 ## 25.12 测试分支（`openwrt-25.12`）
 
 从 `main` 拉出，仅用于验证 OpenWrt 25.12 线，不影响 `main` 与正式 Release：

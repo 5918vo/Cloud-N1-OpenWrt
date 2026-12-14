@@ -40,6 +40,9 @@ CONFIG_PACKAGE_openssl-util=y
 CONFIG_PACKAGE_tailscale=y
 CONFIG_PACKAGE_kmod-tun=y
 
+# Cloudflare Tunnel（cloudflared；Token 从持久化分区读取，不写入固件）
+CONFIG_PACKAGE_cloudflared=y
+
 # eMMC / U 盘 / flippy 打包所需文件系统与分区工具
 CONFIG_PACKAGE_kmod-fs-ext4=y
 CONFIG_PACKAGE_kmod-fs-vfat=y
