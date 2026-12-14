@@ -128,7 +128,9 @@ chmod +x /mnt/mmcblk2p4/model-gateway/bin/magpie
 - 密钥都在持久化分区、权限 `600`：`.web-key`（控制台登录，首次启动自动生成 32 位十六进制）、`.gateway-key`（客户端调用；用 `magpie gateway-key add <名字>` 生成后自行保存）。
 - 日志在 `/tmp/magpie.log`（启动横幅里的 `?k=` 链接会在 25 秒后擦除，避免密钥进日志）。
 - 二进制缺失时服务优雅跳过，不报错。防火墙沿用 `lan` 与 `tailscale0` 放行、`wan` 拒绝。
-- ⚠️ 映射到公网必须加 Cloudflare Access 或等效强鉴权，否则等于把管理台暴露出去。
+- 出网代理：启动脚本已注入 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY=http://127.0.0.1:7890`，`NO_PROXY` 含回环、`192.168.5.0/24`、`172.16.0.0/12` 与 `.5918vo.cloud`。不设代理时订阅与插件下载会静默卡住（N1 直连境外 000、经 7890 才通）。
+- 插件 provider（workbuddy / workbuddy-ai 等）还要两步：① **Bun 运行时**——OpenWrt 是 musl，必须用 `bun-linux-aarch64-musl`（glibc 版报 `libdl.so.2` 缺失），解开后放到 `.../config/magpie/runtimes/bun/<版本>/magpie-bun` 并 `chmod 755`（版本号看日志 `downloading Bun <版本>`；启动脚本检测到该文件会自动设 `MAGPIE_BUN`）；② 执行一次 `magpie plugin add workbuddy`，否则 `magpie plugin list` 显示 No plugins，`/v1/models` 里不会出现 `workbuddy/*`。
+- ⚠️ 不映射到公网时必须加 Cloudflare Access 或等效强鉴权，否则等于把管理台暴露出去。
 
 ### magpie 自动更新（可选，推荐）
 

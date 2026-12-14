@@ -10,12 +10,24 @@
 #
 # 启用：/etc/init.d/magpie enable && /etc/init.d/magpie start
 # 二进制缺失时优雅跳过（不报错、不刷日志），装上后 restart 即可。
+#
+# 出网代理：magpie 的订阅/插件下载走宿主 clash-verge 的混合端口 127.0.0.1:7890，
+#   本机域名与内网地址必须直连，否则 mm 之类的自指别名会被代理打断。
+#
+# 插件（workbuddy / workbuddy-ai 等社区 provider）需要 Bun 运行时：
+#   - OpenWrt 是 musl，必须用 bun-linux-aarch64-musl（glibc 版会报 libdl.so.2 缺失），
+#     解开后放到 $BASE/config/magpie/runtimes/bun/<版本>/magpie-bun，再 `chmod 755`。
+#   - 运行时到位后执行一次 `magpie plugin add workbuddy` 才会注册 provider 与登录态；
+#     缺这步 `magpie plugin list` 会显示 No plugins，模型列表里不会出现 workbuddy/*。
+#   - 版本号由 magpie 自己决定（日志里会写 `Bun runtime not ready: downloading Bun <版本>`），
+#     离线环境可照该版本号预置文件。
 
 START=97
 STOP=10
 USE_PROCD=1
 NAME=magpie
 BASE=/mnt/mmcblk2p4/model-gateway
+BUN="$BASE/config/magpie/runtimes/bun/1.4.2/magpie-bun"
 
 web_key() {
 	[ -s "$BASE/.web-key" ] || {
@@ -41,10 +53,21 @@ start_service() {
 	chmod 700 "$BASE/config"
 	key="$(web_key)"
 	: > /tmp/magpie.log
+
+	set -- HOME="$BASE/config" XDG_CONFIG_HOME="$BASE/config" TMPDIR=/tmp \
+		MAGPIE_ADDR=0.0.0.0:3425 \
+		MAGPIE_PUBLIC_URL=http://192.168.5.3:3425 \
+		MAGPIE_WEB_KEY="$key" \
+		HTTP_PROXY=http://127.0.0.1:7890 \
+		HTTPS_PROXY=http://127.0.0.1:7890 \
+		ALL_PROXY=http://127.0.0.1:7890 \
+		NO_PROXY=127.0.0.1,localhost,192.168.5.0/24,172.16.0.0/12,.5918vo.cloud
+	# Bun 运行时只在预置好时才指过去，缺失就让 magpie 自己下载/报缺。
+	[ -x "$BUN" ] && set -- "$@" MAGPIE_BUN="$BUN"
+
 	procd_open_instance
 	procd_set_param command /bin/sh -c "exec $BASE/bin/magpie web --addr 0.0.0.0:3430 --lan --no-open --gateway >>/tmp/magpie.log 2>&1"
-	procd_set_param env HOME="$BASE/config" XDG_CONFIG_HOME="$BASE/config" TMPDIR=/tmp \
-		MAGPIE_ADDR=0.0.0.0:3425 MAGPIE_PUBLIC_URL=http://192.168.5.3:3425 MAGPIE_WEB_KEY="$key"
+	procd_set_param env "$@"
 	procd_set_param respawn 3600 5 5
 	procd_close_instance
 	( sleep 25; scrub_log ) &
