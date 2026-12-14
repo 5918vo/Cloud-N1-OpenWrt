@@ -106,24 +106,48 @@ proxy-save-tproxy)
 	cmd_proxy_save_tproxy "$@"
 	;;
 
-# ===== Tab 4 & Tab 5: 一期只读状态占位（二期可扩展 magpie.sh / tunnel.sh） =====
-magpie-status)
-	if [ -x "$MOD_DIR/magpie.sh" ]; then
-		. "$MOD_DIR/magpie.sh"
-		cmd_magpie_status "$@"
-	else
-		. "$MOD_DIR/overview.sh"
-		cmd_magpie_status "$@"
-	fi
+# ===== Tab 4: 模型网关 (magpie) =====
+magpie-info|magpie-status)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_info "$@"
 	;;
-tunnel-status)
-	if [ -x "$MOD_DIR/tunnel.sh" ]; then
-		. "$MOD_DIR/tunnel.sh"
-		cmd_tunnel_status "$@"
-	else
-		. "$MOD_DIR/overview.sh"
-		cmd_tunnel_status "$@"
-	fi
+magpie-save-config)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_save_config "$@"
+	;;
+magpie-key-add)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_key_add "$@"
+	;;
+magpie-key-remove)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_key_remove "$@"
+	;;
+magpie-check)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_check "$@"
+	;;
+magpie-update)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_update "$@"
+	;;
+magpie-rollback)
+	. "$MOD_DIR/magpie.sh"
+	cmd_magpie_rollback "$@"
+	;;
+
+# ===== Tab 5: 内网穿透与远程组网 (cloudflared & tailscale) =====
+tunnel-info|tunnel-status)
+	. "$MOD_DIR/tunnel.sh"
+	cmd_tunnel_info "$@"
+	;;
+tunnel-save-cf)
+	. "$MOD_DIR/tunnel.sh"
+	cmd_tunnel_save_cf "$@"
+	;;
+tunnel-save-tailscale)
+	. "$MOD_DIR/tunnel.sh"
+	cmd_tunnel_save_tailscale "$@"
 	;;
 
 # ===== Tab 6: 守护 / 定时任务 / 日志与快照 =====
