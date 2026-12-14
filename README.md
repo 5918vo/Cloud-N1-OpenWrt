@@ -99,6 +99,12 @@
   `/mnt/mmcblk2p4/net-stack/`，详见 [files/usr/share/n1-netstack/README.md](files/usr/share/n1-netstack/README.md)。
 - **所需内核/软件包**：`kmod-nft-tproxy`、`kmod-nft-socket`、`ip-full`、`nftables-json`、
   `curl`、`ca-bundle`、`ca-certificates`、`tailscale`、`kmod-tun`。
+- **探活自愈**：`scripts/watchdog.sh` 每 2 分钟探活 mosdns/mihomo/n1-tproxy，连续两次
+  失败才重启、10 分钟内最多重启 2 次，状态只写 `/tmp`；`update-rules-and-sub.sh` 运行期间
+  自动避让。
+- **管理页**：固件内置「服务 → N1 旁路由」（`luci-app-n1-netstack`，纯 JS、零常驻内存）：
+  服务状态/PID/内存、单服务重启、一键更新规则与订阅、脱敏日志查看。后端
+  `/usr/libexec/n1-netstack-ctl` 仅接受白名单子命令，rpcd ACL 只授权执行该脚本。
 - **凭据不入库**：订阅 URL、`9095` API 密钥、Tailscale/SSH/Wi-Fi 凭据都不进仓库；
   `header.yaml` 仅保留 `__API_SECRET__` 占位，设备首次开机时生成随机密钥。
 - **立即可用**：放好 aarch64 的 `mihomo`/`mosdns` 二进制（或用

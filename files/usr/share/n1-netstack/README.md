@@ -21,6 +21,7 @@
 │   ├── rules/*.txt          # china_ip_list / gfw_domains
 │   └── cache/*.dump         # 惰性缓存落盘
 ├── scripts/update-rules-and-sub.sh   # 每周自动更新（cron）
+├── scripts/watchdog.sh               # 每 2 分钟探活自愈（状态只在 /tmp）
 └── tproxy/setup-tproxy.sh            # nftables TPROXY 分流表
 ```
 
@@ -47,6 +48,28 @@
 - n1-tproxy：`table ip n1_tproxy`，仅 prerouting，国内 CIDR 与私网直连，其余 TCP/UDP
   打 fwmark 1 走 `127.0.0.1:7893`。
 - 每周日 04:30 cron 自动更新规则与订阅，失败自动回滚。
+
+## 探活自愈（watchdog）
+
+`/etc/crontabs/root` 每 2 分钟执行一次 `scripts/watchdog.sh`：
+
+- 检查 mosdns（本机 53 的轻量 DNS 查询 + `9090/metrics` 兜底）、mihomo（`9095/version`
+  + 7890/7893 监听）、n1-tproxy（`nft list table ip n1_tproxy`）。
+- 连续 2 次失败才 `/etc/init.d/<svc> restart`；任一成功即清零计数。
+- 同一服务 600 秒内最多自动重启 2 次，超限只记 `[COOLDOWN]`（需人工介入）。
+- `update-rules-and-sub.sh` 运行期间整体跳过，避免和热重载打架。
+- 状态/日志/锁全部在 `/tmp`（`/tmp/n1-watchdog.log`、`/tmp/n1-watchdog-state/`），零 eMMC 写入。
+- 演练：`scripts/watchdog.sh --dry-run`（只探活不重启）。
+
+## LuCI 管理页（luci-app-n1-netstack）
+
+「服务 → N1 旁路由」页面（纯 JS 视图，零常驻内存）：
+
+- 4 张状态卡（mosdns / mihomo / n1-tproxy / tailscale）：在线徽章、PID、内存占用、单服务重启（带确认框）。
+- 「立即更新规则与订阅」后台异步触发 `update-rules-and-sub.sh --all`。
+- 只读日志面板：mosdns / watchdog / update 三档，输出前按关键字过滤（secret/token/sub-url 等）。
+- 后端 `/usr/libexec/n1-netstack-ctl` 只接受白名单子命令（`status`、`restart <svc>`、
+  `update`、`logs <kind>`），永不读取密钥文件；rpcd ACL 仅授权执行该脚本。
 
 ## 安全
 
