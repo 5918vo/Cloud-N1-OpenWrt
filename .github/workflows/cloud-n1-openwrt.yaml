@@ -1,5 +1,10 @@
 name: Cloud N1 OpenWrt
 
+# 创建 Release 需要写权限；仓库默认 token 是只读，缺这段会报
+# Error 403: Resource not accessible by integration
+permissions:
+  contents: write
+
 on:
   push:
     branches:
