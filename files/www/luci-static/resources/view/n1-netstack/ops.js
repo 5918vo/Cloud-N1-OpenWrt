@@ -83,10 +83,7 @@ return view.extend({
 	refs: {},
 
 	load: function() {
-		return Promise.all([
-			n1api.call('ops-info'),
-			n1api.call('logs', [ this.logKind, '100', '' ])
-		]);
+		return Promise.resolve(null);
 	},
 
 	reloadInfo: function(showSpin) {
@@ -687,7 +684,15 @@ return view.extend({
 			])
 		]);
 
-		this.populate();
+		if (this.data && this.data.ok) {
+			this.populate();
+		}
+		else {
+			this.refs.svcStateBadge.className = 'n1-ov-badge info';
+			this.refs.svcStateBadge.textContent = '载入状态中…';
+			this.reloadInfo(true);
+			this.loadLogs();
+		}
 		return node;
 	},
 

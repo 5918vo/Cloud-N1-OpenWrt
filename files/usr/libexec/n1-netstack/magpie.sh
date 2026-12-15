@@ -53,23 +53,37 @@ magpie_bun_info() {
 		fi
 	done
 	if [ -n "$_bun_path" ]; then
-		_bver="$(run_tmo 4 "$_bun_path" --version 2>/dev/null | head -n 1 | tr -d '\r\n')"
-		jq -cn --argjson installed true --arg version "${_bver:-unknown}" --arg path "$_bun_path" \
-			'{installed:$installed, version:$version, path:$path}'
+		_bver="$(cached_bin_version magpie-bun "$_bun_path" run_tmo 4 "$_bun_path" --version)"
+		printf '{"installed":true,"version":"%s","path":"%s"}\n' \
+			"$(jstr "${_bver:-unknown}")" "$(jstr "$_bun_path")"
 	else
-		jq -cn '{installed:false, version:"", path:""}'
+		echo '{"installed":false,"version":"","path":""}'
 	fi
 }
 
 # 解析 magpie gateway-key list，严格丢弃 GATEWAY KEY 列（绝不回显任何 Key 字符）
+# 按 caller-keys.json 的 mtime:size 缓存到 /tmp（增删 Key 时主动失效，绝不缓存明文 Key）
 magpie_keys_json() {
 	if [ ! -x "$MAGPIE_BIN" ]; then
 		echo "[]"
 		return
 	fi
+	_ck_file="$MAGPIE_DIR/config/magpie/caller-keys.json"
+	_cache_file="/tmp/n1-cache-magpie-keys.json"
+	_sig="$(file_sig "$_ck_file")"
+	if [ -r "$_cache_file" ]; then
+		_first="$(head -n 1 "$_cache_file" 2>/dev/null)"
+		if [ "$_first" = "$_sig" ]; then
+			_cached="$(tail -n +2 "$_cache_file" 2>/dev/null)"
+			if [ -n "$_cached" ]; then
+				printf '%s\n' "$_cached"
+				return
+			fi
+		fi
+	fi
 	_tmp="$(mktemp /tmp/n1-mgkeys.XXXXXX 2>/dev/null)" || { echo "[]"; return; }
 	magpie_cli gateway-key list >"$_tmp" 2>/dev/null || : >"$_tmp"
-	awk '
+	_res="$(awk '
 		NR == 1 && /^ID[[:space:]]/ { next }
 		/^[[:space:]]*$/ { next }
 		NF >= 4 {
@@ -83,7 +97,7 @@ magpie_keys_json() {
 			access = (NF >= 8 ? $8 : "full")
 			printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", id, name, state, limit, models, accounts, access
 		}
-	' "$_tmp" | jq -Rn '[inputs | split("\t") | select(length >= 7) | {
+	' "$_tmp" | jq -Rnc '[inputs | split("\t") | select(length >= 7) | {
 		id: .[0],
 		name: .[1],
 		state: .[2],
@@ -91,13 +105,30 @@ magpie_keys_json() {
 		models: .[4],
 		accounts: .[5],
 		access: .[6]
-	}]' 2>/dev/null || echo "[]"
+	}]' 2>/dev/null || echo "[]")"
 	rm -f "$_tmp"
+	printf '%s\n%s\n' "$_sig" "$_res" >"${_cache_file}.tmp.$$" 2>/dev/null && \
+		mv -f "${_cache_file}.tmp.$$" "$_cache_file" 2>/dev/null || rm -f "${_cache_file}.tmp.$$"
+	printf '%s\n' "$_res"
 }
 
 magpie_tailscale_ip4() {
+	_ts_pid="$(pid_of tailscaled)"
+	[ -n "$_ts_pid" ] || return 0
 	command -v tailscale >/dev/null 2>&1 || return 0
-	run_tmo 2 tailscale ip -4 2>/dev/null | head -n 1 | tr -d '\r\n'
+	_cf="/tmp/n1-cache-ts-ip4.txt"
+	if [ -r "$_cf" ]; then
+		_first="$(head -n 1 "$_cf" 2>/dev/null)"
+		if [ "$_first" = "$_ts_pid" ]; then
+			sed -n '2p' "$_cf" 2>/dev/null
+			return
+		fi
+	fi
+	_ip="$(run_tmo 2 tailscale ip -4 2>/dev/null | head -n 1 | tr -d '\r\n')"
+	if [ -n "$_ip" ]; then
+		printf '%s\n%s\n' "$_ts_pid" "$_ip" >"${_cf}.tmp.$$" 2>/dev/null && mv -f "${_cf}.tmp.$$" "$_cf" 2>/dev/null || rm -f "${_cf}.tmp.$$"
+	fi
+	printf '%s' "$_ip"
 }
 
 magpie_cf_public_host() {
@@ -139,30 +170,31 @@ cmd_magpie_info() {
 		_pid_json="null"
 	fi
 
-	_ver=""
-	[ -x "$MAGPIE_BIN" ] && _ver="$("$MAGPIE_BIN" --version 2>/dev/null | awk '{print $2}' | head -n 1)"
+	_ver="$(cached_bin_version magpie "$MAGPIE_BIN" "$MAGPIE_BIN" --version | awk '{print $2}')"
 	_prev_exists=false
 	_prev_ver=""
 	if [ -x "$MAGPIE_PREV_BIN" ]; then
 		_prev_exists=true
-		_prev_ver="$("$MAGPIE_PREV_BIN" --version 2>/dev/null | awk '{print $2}' | head -n 1)"
+		_prev_ver="$(cached_bin_version magpie-prev "$MAGPIE_PREV_BIN" "$MAGPIE_PREV_BIN" --version | awk '{print $2}')"
 	fi
 
 	_gw_ok=false
 	_model_cnt=0
-	_tmp="$(mktemp /tmp/n1-mgm.XXXXXX 2>/dev/null)" || _tmp=""
-	if [ -n "$_tmp" ]; then
-		_code="$(run_tmo 3 curl -s -o "$_tmp" -w '%{http_code}' "http://127.0.0.1:${MG_GW_PORT}/v1/models" 2>/dev/null || echo 000)"
-		if [ "$_code" = "200" ]; then
-			_gw_ok=true
-			_model_cnt="$(jq '(.data // []) | length' "$_tmp" 2>/dev/null || echo 0)"
-		fi
-		rm -f "$_tmp"
-	fi
-
 	_web_ok=false
-	_wcode="$(run_tmo 2 curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${MG_WEB_PORT}/" 2>/dev/null || echo 000)"
-	case "$_wcode" in 200|301|302|401|403) _web_ok=true ;; esac
+	if [ "$_run" = "true" ]; then
+		_tmp="$(mktemp /tmp/n1-mgm.XXXXXX 2>/dev/null)" || _tmp=""
+		if [ -n "$_tmp" ]; then
+			_code="$(run_tmo 3 curl -s --connect-timeout 1 --max-time 2 -o "$_tmp" -w '%{http_code}' "http://127.0.0.1:${MG_GW_PORT}/v1/models" 2>/dev/null || echo 000)"
+			if [ "$_code" = "200" ]; then
+				_gw_ok=true
+				_model_cnt="$(jq '(.data // []) | length' "$_tmp" 2>/dev/null || echo 0)"
+			fi
+			rm -f "$_tmp"
+		fi
+
+		_wcode="$(run_tmo 2 curl -s --connect-timeout 1 --max-time 1 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${MG_WEB_PORT}/" 2>/dev/null || echo 000)"
+		case "$_wcode" in 200|301|302|303|401|403) _web_ok=true ;; esac
+	fi
 
 	_bun="$(magpie_bun_info)"
 	_keys="$(magpie_keys_json)"
@@ -280,12 +312,12 @@ cmd_magpie_status() {
 # 为 /etc/init.d/magpie 注入 env.conf 支持（仅在保存自定义参数时执行，带 .bak 与 sh -n）
 ensure_magpie_init_env_loader() {
 	[ -r "$MAGPIE_INIT" ] || return 1
-	grep -q 'N1_MAGPIE_ENV_CONF_V2' "$MAGPIE_INIT" 2>/dev/null && return 0
+	grep -q 'N1_MAGPIE_ENV_CONF_V3' "$MAGPIE_INIT" 2>/dev/null && return 0
 
 	_tmp="$(mktemp /tmp/n1-mginit.XXXXXX 2>/dev/null)" || return 1
 	cat <<'EOF' >"$_tmp"
 #!/bin/sh /etc/rc.common
-# N1_MAGPIE_ENV_CONF_V2 — 兼容读取 /mnt/mmcblk2p4/model-gateway/config/env.conf
+# N1_MAGPIE_ENV_CONF_V3 — 兼容读取 /mnt/mmcblk2p4/model-gateway/config/env.conf
 
 START=97
 STOP=10
@@ -353,7 +385,7 @@ start_service() {
 	procd_set_param env "$@"
 	procd_set_param respawn 3600 5 5
 	procd_close_instance
-	( sleep 25; scrub_log ) &
+	( exec sh -c 'sleep 25; sed -i "s/?k=[A-Za-z0-9_-]\{8,128\}//g" /tmp/magpie.log 2>/dev/null; chmod 600 /tmp/magpie.log 2>/dev/null' ) </dev/null >/dev/null 2>&1 1000>&- &
 }
 
 stop_service() {
@@ -464,7 +496,7 @@ EOF
 		exit 1
 	fi
 
-	/etc/init.d/magpie restart >/dev/null 2>&1 || true
+	/etc/init.d/magpie restart </dev/null >/dev/null 2>&1 || true
 	if magpie_wait_healthy "$_gw_port"; then
 		jq -cn --argjson gw_port "$_gw_port" --argjson web_port "$_web_port" \
 			'{ok:true, gateway_port:$gw_port, web_port:$web_port, message:"Magpie 运行参数已保存生效并验证网关健康"}'
@@ -472,7 +504,7 @@ EOF
 	fi
 
 	rollback_from_bak "$MAGPIE_ENV_CONF" || true
-	/etc/init.d/magpie restart >/dev/null 2>&1 || true
+	/etc/init.d/magpie restart </dev/null >/dev/null 2>&1 || true
 	jq -cn '{ok:false, rolled_back:true, message:"Magpie 重启后网关健康检查未通过，已自动回滚至上一配置"}'
 	exit 1
 }
@@ -511,6 +543,7 @@ cmd_magpie_key_add() {
 		_new_key="$(printf '%s\n' "$_out" | awk '/^[A-Za-z0-9._-]{24,}$/ {print; exit}')"
 	fi
 
+	rm -f /tmp/n1-cache-magpie-keys.json
 	jq -cn --arg name "$_name" --arg key "$_new_key" \
 		'{ok:true, name:$name, once_key:$key, message:"Gateway Key 已创建（明文仅展示本次，请立即复制保存）"}'
 }
@@ -541,6 +574,7 @@ cmd_magpie_key_remove() {
 	_out="$(magpie_cli gateway-key remove "$_id" 2>&1)"
 	_rc=$?
 	if [ "$_rc" -eq 0 ]; then
+		rm -f /tmp/n1-cache-magpie-keys.json
 		jq -cn --arg id "$_id" '{ok:true, id:$id, message:"Gateway Key 已吊销"}'
 	else
 		_safe="$(printf '%s' "$_out" | tail -n 5 | redact_stream)"
@@ -591,7 +625,7 @@ cmd_magpie_update() {
 	(
 		flock -n 9 || exit 0
 		"$UPDATE_MAGPIE_SCRIPT" --now >>"$MAGPIE_UPDATE_LOG" 2>&1
-	) 9>"$MAGPIE_MANUAL_LOCK" >/dev/null 2>&1 &
+	) 9>"$MAGPIE_MANUAL_LOCK" </dev/null >/dev/null 2>&1 &
 	jq -cn --arg log "$MAGPIE_UPDATE_LOG" '{ok:true, message:"已在后台触发 Magpie 版本更新（含 ELF 校验、原子切换与失败回滚）", log:$log}'
 }
 
@@ -609,7 +643,7 @@ cmd_magpie_rollback() {
 		exit 1
 	fi
 	chmod 755 "$MAGPIE_BIN"
-	/etc/init.d/magpie restart >/dev/null 2>&1 || true
+	/etc/init.d/magpie restart </dev/null >/dev/null 2>&1 || true
 	if magpie_wait_healthy "$MG_GW_PORT"; then
 		[ -f "$_tmp_cur" ] && mv -f "$_tmp_cur" "$MAGPIE_PREV_BIN" && chmod 755 "$MAGPIE_PREV_BIN"
 		_new_ver="$("$MAGPIE_BIN" --version 2>/dev/null | awk '{print $2}' | head -n 1)"
@@ -619,7 +653,7 @@ cmd_magpie_rollback() {
 	# 回滚版本不健康则恢复
 	if [ -f "$_tmp_cur" ]; then
 		mv -f "$_tmp_cur" "$MAGPIE_BIN" && chmod 755 "$MAGPIE_BIN"
-		/etc/init.d/magpie restart >/dev/null 2>&1 || true
+		/etc/init.d/magpie restart </dev/null >/dev/null 2>&1 || true
 	fi
 	json_err "回滚后网关健康检查未通过，已恢复原二进制"
 	exit 1
@@ -723,7 +757,7 @@ cmd_magpie_webkey_rotate() {
 	fi
 	chmod 600 "$_wk_file" 2>/dev/null || true
 
-	/etc/init.d/magpie restart >/dev/null 2>&1 || true
+	/etc/init.d/magpie restart </dev/null >/dev/null 2>&1 || true
 	if magpie_wait_healthy "$MG_GW_PORT"; then
 		sed -i 's/?k=[A-Za-z0-9_-]\{8,128\}//g' "$MAGPIE_LOG" 2>/dev/null || true
 		chmod 600 "$MAGPIE_LOG" 2>/dev/null || true
@@ -761,7 +795,7 @@ cmd_magpie_webkey_rotate() {
 	if [ -f "${_wk_file}.bak" ]; then
 		mv -f "${_wk_file}.bak" "$_wk_file" 2>/dev/null || true
 		chmod 600 "$_wk_file" 2>/dev/null || true
-		/etc/init.d/magpie restart >/dev/null 2>&1 || true
+		/etc/init.d/magpie restart </dev/null >/dev/null 2>&1 || true
 	fi
 	json_err "更换 Web Key 后 Magpie 网关健康检查未通过，已回滚旧密钥"
 	exit 1

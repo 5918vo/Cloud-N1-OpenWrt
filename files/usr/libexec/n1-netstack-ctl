@@ -37,7 +37,7 @@ svc-stop)
 	. "$MOD_DIR/overview.sh"
 	cmd_service_action "${1:-}" "stop"
 	;;
-restart)
+svc-restart|restart)
 	. "$MOD_DIR/overview.sh"
 	cmd_service_action "${1:-}" "restart"
 	;;

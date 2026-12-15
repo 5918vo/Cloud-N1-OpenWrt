@@ -260,10 +260,7 @@ return view.extend({
 
 	load: function() {
 		this.refreshSec = readRefreshPref();
-		return Promise.all([
-			n1api.call('overview'),
-			n1api.call('wol-list')
-		]);
+		return Promise.resolve(null);
 	},
 
 	reloadWol: function() {
@@ -306,11 +303,11 @@ return view.extend({
 		var self = this;
 		var iconEl = this.refs.refreshIcon;
 		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
+		if (showSpin) this.reloadWol();
 		return n1api.call('overview').then(function(data) {
 			if (iconEl) iconEl.classList.remove('n1-spin');
 			self.data = data;
 			self.applyData();
-			if (showSpin) self.reloadWol();
 			return data;
 		});
 	},
@@ -716,17 +713,18 @@ return view.extend({
 
 		if (wantStart) {
 			btnEl.disabled = true;
+			n1api.toast('正在启动 ' + meta.title + '…', 'info');
 			n1api.call('svc-start', [ svc.id ]).then(function(res) {
 				btnEl.disabled = false;
-				if (!res.ok) {
+				if (!res || !res.ok) {
 					setState(false);
-					n1api.toast(meta.title + ' 启动失败：' + (res.message || '请查看服务日志'), 'danger');
+					n1api.toast(meta.title + ' 启动失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
 				}
 				else {
-					setState(true);
+					setState(res.running !== false);
 					n1api.toast(meta.title + ' 已启动', 'ok');
 				}
-				window.setTimeout(function() { self.refresh(false); }, 1200);
+				window.setTimeout(function() { self.refresh(false); }, 600);
 			});
 		}
 		else {
@@ -737,17 +735,18 @@ return view.extend({
 				'danger',
 				function() {
 					btnEl.disabled = true;
+					n1api.toast('正在停止 ' + meta.title + '…', 'info');
 					n1api.call('svc-stop', [ svc.id ]).then(function(res) {
 						btnEl.disabled = false;
-						if (!res.ok) {
+						if (!res || !res.ok) {
 							setState(true);
-							n1api.toast(meta.title + ' 停止失败：' + (res.message || '请查看服务日志'), 'danger');
+							n1api.toast(meta.title + ' 停止失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
 						}
 						else {
 							setState(false);
 							n1api.toast(meta.title + ' 已停止', 'warning');
 						}
-						window.setTimeout(function() { self.refresh(false); }, 1200);
+						window.setTimeout(function() { self.refresh(false); }, 600);
 					});
 				}
 			);
@@ -760,9 +759,9 @@ return view.extend({
 		btnEl.disabled = true;
 		n1api.call('service-action', [ svc.id, act ]).then(function(res) {
 			btnEl.disabled = false;
-			if (!res.ok) {
+			if (!res || !res.ok) {
 				setState(!wantEnable);
-				n1api.toast(svc.title + ' 自启切换失败：' + (res.message || '请稍后重试'), 'danger');
+				n1api.toast(svc.title + ' 自启切换失败：' + ((res && res.message) || '请稍后重试'), 'danger');
 			}
 			else {
 				setState(wantEnable);
@@ -772,18 +771,29 @@ return view.extend({
 		});
 	},
 
-	handleRestartSvc: function(svc) {
+	handleRestartSvc: function(svc, btnEl) {
 		var self = this;
+		var cardRef = this.refs.cards && this.refs.cards[svc.id];
 		n1api.confirm(
 			'重启 ' + svc.title + '？',
-			'重启 ' + svc.title + '（' + svc.desc + '）期间，相关连接会短暂中断数秒并自动恢复。',
+			'重启 ' + svc.title + '（' + svc.desc + '）期间，相关连接会短暂中断数秒并自动恢复；若当前已停止则会直接拉起服务。',
 			'重启 ' + svc.title,
 			'primary',
 			function() {
+				if (btnEl) btnEl.disabled = true;
+				if (cardRef && cardRef.runSw) cardRef.runSw.setDisabled(true);
+				n1api.toast('正在重启 ' + svc.title + '…', 'info');
 				n1api.call('service-action', [ svc.id, 'restart' ]).then(function(res) {
-					n1api.toast(res.ok ? (svc.title + ' 已重启') : (svc.title + ' 重启失败：' + (res.message || '请查看服务日志')),
-						res.ok ? 'ok' : 'danger');
-					window.setTimeout(function() { self.refresh(false); }, 1800);
+					if (btnEl) btnEl.disabled = false;
+					if (cardRef && cardRef.runSw) cardRef.runSw.setDisabled(false);
+					if (res && res.ok) {
+						if (cardRef && cardRef.runSw) cardRef.runSw.setChecked(res.running !== false);
+						n1api.toast(svc.title + ' 已重启并运行中', 'ok');
+					}
+					else {
+						n1api.toast(svc.title + ' 重启失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
+					}
+					window.setTimeout(function() { self.refresh(false); }, 600);
 				});
 			}
 		);
@@ -944,6 +954,8 @@ return view.extend({
 
 			var isUp = !!st.running;
 			ref.card.className = 'n1-ov-svc-card ' + (isUp ? 'is-up' : 'is-down');
+			ref.runSw.setDisabled(false);
+			ref.autoSw.setDisabled(false);
 			ref.runSw.setChecked(isUp);
 			ref.autoSw.setChecked(!!st.enabled);
 
@@ -1264,6 +1276,8 @@ return view.extend({
 					self.handleAutostartToggle(svc, wantEnable, setState, btnEl);
 				}
 			});
+			runSw.setDisabled(true);
+			autoSw.setDisabled(true);
 
 			var pidLine = E('div', { 'class': 'n1-ov-svc-pid' }, '—');
 			var portsWrap = E('div', { 'class': 'n1-ov-svc-ports' });
@@ -1291,7 +1305,7 @@ return view.extend({
 						'type': 'button',
 						'class': 'n1-ov-btn n1-ov-btn-sm',
 						'aria-label': '重启 ' + svc.title,
-						'click': function() { self.handleRestartSvc(svc); }
+						'click': function(ev) { self.handleRestartSvc(svc, ev.currentTarget); }
 					}, [ n1api.icon('restart', 13), '重启' ]),
 					E('a', {
 						'class': 'n1-ov-link',
@@ -1494,16 +1508,24 @@ return view.extend({
 			])
 		]);
 
-		this.applyData();
-		this.renderWolList();
+		if (this.data && this.data.ok) {
+			this.applyData();
+			this.renderWolList();
+		}
+		else {
+			this.refs.svcStateBadge.className = 'n1-ov-badge info';
+			this.refs.svcStateBadge.textContent = '载入状态中…';
+			this.refs.wolList.appendChild(E('div', { 'class': 'n1-muted', 'style': 'padding:12px 4px' }, '正在加载局域网 WOL 主机…'));
+			this.refresh(true);
+		}
 		this.setupPoll(this.refreshSec);
 
-		// Warm up the first delta sample quickly (~2s) so the live area chart draws immediately
+		// Warm up the first delta sample quickly (~2.5s) so the live area chart draws immediately
 		this.warmupTimer = window.setTimeout(function() {
 			self.warmupTimer = null;
 			if (!self.trendHistory.length && document.body.contains(node))
 				self.refresh(false);
-		}, 2200);
+		}, 2500);
 
 		return node;
 	},

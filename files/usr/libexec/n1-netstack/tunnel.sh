@@ -49,7 +49,12 @@ cf_parse_ingress_json() {
 }
 
 cf_ha_connections() {
-	_m="$(run_tmo 2 curl -fsS http://127.0.0.1:20241/metrics 2>/dev/null || true)"
+	_running="${1:-true}"
+	if [ "$_running" != "true" ]; then
+		echo 0
+		return
+	fi
+	_m="$(run_tmo 2 curl -fsS --connect-timeout 1 --max-time 1 http://127.0.0.1:20241/metrics 2>/dev/null || true)"
 	if [ -n "$_m" ]; then
 		_c="$(printf '%s\n' "$_m" | awk '/^cloudflared_tunnel_ha_connections[[:space:]]/ {printf "%d", $2; found=1} END {if (!found) print 0}')"
 		printf '%s' "${_c:-0}"
@@ -87,12 +92,17 @@ cf_mode_current() {
 }
 
 ts_full_info_json() {
+	_nsfile="${1:-}"
 	_pid="$(pid_of tailscaled)"
 	_rss="$(rss_of_pid "$_pid")"
 	_en="$(svc_enabled tailscale)"
 	if [ -n "$_pid" ]; then
 		_run=true
-		_pcsv="$(ports_of_pid "$_pid")"
+		if [ -n "$_nsfile" ] && [ -r "$_nsfile" ]; then
+			_pcsv="$(ports_of_pid_from_file "$_pid" "$_nsfile")"
+		else
+			_pcsv="$(ports_of_pid "$_pid")"
+		fi
 		_ports="$(ports_to_json_array "$_pcsv")"
 		_pid_json="$_pid"
 	else
@@ -105,87 +115,82 @@ ts_full_info_json() {
 	_port="$(uci -q get tailscale.settings.port 2>/dev/null || echo 41641)"
 	case "$_port" in ''|*[!0-9]*) _port=41641 ;; esac
 
-	_st_tmp="$(mktemp /tmp/n1-tsst.XXXXXX 2>/dev/null)" || _st_tmp=""
-	_pf_tmp="$(mktemp /tmp/n1-tspf.XXXXXX 2>/dev/null)" || _pf_tmp=""
-	_st_json='{"state":"unknown","ips":[],"hostname":"","dns_name":"","online":false,"peers":[]}'
+	_st_json='{"state":"Stopped","ips":[],"hostname":"","dns_name":"","online":false,"peers":[]}'
 	_pf_json='{"advertise_exit_node":false,"advertise_routes":[],"accept_routes":false,"accept_dns":false}'
 
-	if command -v tailscale >/dev/null 2>&1; then
-		if [ -n "$_st_tmp" ]; then
-			run_tmo 4 tailscale status --json >"$_st_tmp" 2>/dev/null || true
-			if [ -s "$_st_tmp" ]; then
-				_st_json="$(jq -c '{
-					state: (.BackendState // "unknown"),
-					ips: (.TailscaleIPs // []),
-					hostname: (.Self.HostName // ""),
-					dns_name: (.Self.DNSName // ""),
-					online: (.Self.Online // false),
-					peers: [
-						(.Peer // {}) | to_entries[] | {
-							host: (.value.HostName // ""),
-							ips: (.value.TailscaleIPs // []),
-							online: (.value.Online // false),
-							os: (.value.OS // "")
-						}
-					] | sort_by((if .online then "0" else "1" end) + .host)
-				}' "$_st_tmp" 2>/dev/null || echo "$_st_json")"
-			fi
-		fi
-		if [ -n "$_pf_tmp" ]; then
-			run_tmo 4 tailscale debug prefs >"$_pf_tmp" 2>/dev/null || true
-			if [ -s "$_pf_tmp" ]; then
-				_pf_json="$(jq -c '
-					(.AdvertiseRoutes // []) as $r |
-					{
-						advertise_exit_node: (($r | index("0.0.0.0/0") != null) or ($r | index("::/0") != null)),
-						advertise_routes: ($r | map(select(. != "0.0.0.0/0" and . != "::/0"))),
-						accept_routes: (.RouteAll // false),
-						accept_dns: (.CorpDNS // false)
-					}
-				' "$_pf_tmp" 2>/dev/null || echo "$_pf_json")"
-			fi
-		fi
-	fi
-	rm -f "$_st_tmp" "$_pf_tmp"
+	# 仅在 tailscaled 运行时并行查询 status 与 prefs，停服立即跳过
+	if [ "$_run" = "true" ] && command -v tailscale >/dev/null 2>&1; then
+		_st_tmp="$(mktemp /tmp/n1-tsst.XXXXXX 2>/dev/null)" || _st_tmp=""
+		_pf_tmp="$(mktemp /tmp/n1-tspf.XXXXXX 2>/dev/null)" || _pf_tmp=""
+		[ -n "$_st_tmp" ] && { run_tmo 3 tailscale status --json >"$_st_tmp" 2>/dev/null || true; } &
+		[ -n "$_pf_tmp" ] && { run_tmo 3 tailscale debug prefs >"$_pf_tmp" 2>/dev/null || true; } &
+		wait
 
-	jq -cn \
-		--argjson running "$_run" \
-		--argjson enabled "$_en" \
-		--argjson pid "$_pid_json" \
-		--argjson rss "${_rss:-0}" \
-		--argjson ports "$_ports" \
-		--arg fw_mode "$_fw_mode" \
-		--argjson port "$_port" \
-		--argjson status "$_st_json" \
-		--argjson prefs "$_pf_json" \
-		'{
-			service: { running:$running, enabled:$enabled, pid:$pid, rss_kb:$rss, ports:$ports },
-			uci: { fw_mode:$fw_mode, port:$port },
-			status: $status,
-			prefs: $prefs
-		}'
+		if [ -n "$_st_tmp" ] && [ -s "$_st_tmp" ]; then
+			_st_json="$(jq -c '{
+				state: (.BackendState // "unknown"),
+				ips: (.TailscaleIPs // []),
+				hostname: (.Self.HostName // ""),
+				dns_name: (.Self.DNSName // ""),
+				online: (.Self.Online // false),
+				peers: [
+					(.Peer // {}) | to_entries[] | {
+						host: (.value.HostName // ""),
+						ips: (.value.TailscaleIPs // []),
+						online: (.value.Online // false),
+						os: (.value.OS // "")
+					}
+				] | sort_by((if .online then "0" else "1" end) + .host)
+			}' "$_st_tmp" 2>/dev/null || echo "$_st_json")"
+		fi
+		if [ -n "$_pf_tmp" ] && [ -s "$_pf_tmp" ]; then
+			_pf_json="$(jq -c '
+				(.AdvertiseRoutes // []) as $r |
+				{
+					advertise_exit_node: (($r | index("0.0.0.0/0") != null) or ($r | index("::/0") != null)),
+					advertise_routes: ($r | map(select(. != "0.0.0.0/0" and . != "::/0"))),
+					accept_routes: (.RouteAll // false),
+					accept_dns: (.CorpDNS // false)
+				}
+			' "$_pf_tmp" 2>/dev/null || echo "$_pf_json")"
+		fi
+		rm -f "$_st_tmp" "$_pf_tmp"
+	fi
+
+	printf '{"service":{"running":%s,"enabled":%s,"pid":%s,"rss_kb":%d,"ports":%s},"uci":{"fw_mode":"%s","port":%d},"status":%s,"prefs":%s}\n' \
+		"$_run" "$_en" "$_pid_json" "${_rss:-0}" "$_ports" "$(jstr "$_fw_mode")" "$_port" "$_st_json" "$_pf_json"
 }
 
 cmd_tunnel_info() {
+	_tn_work="$(mktemp -d /tmp/n1-tn.XXXXXX 2>/dev/null)" || _tn_work="/tmp/n1-tn.$$"
+	mkdir -p "$_tn_work" 2>/dev/null || true
+	trap 'rm -rf "$_tn_work"' EXIT
+
 	_cf_pid="$(pid_of cloudflared)"
 	_cf_rss="$(rss_of_pid "$_cf_pid")"
 	_cf_en="$(svc_enabled cloudflared)"
 	if [ -n "$_cf_pid" ]; then
 		_cf_run=true
-		_cf_pcsv="$(ports_of_pid "$_cf_pid")"
-		_cf_ports="$(ports_to_json_array "$_cf_pcsv")"
 		_cf_pid_json="$_cf_pid"
 	else
 		_cf_run=false
-		_cf_ports="[]"
 		_cf_pid_json="null"
 	fi
 
+	# 单次采集 netstat，并与 CF metrics、Tailscale status/prefs 全并行执行
+	_ts_pid="$(pid_of tailscaled)"
+	netstat -lntup >"$_tn_work/netstat.txt" 2>/dev/null &
+	cf_ha_connections "$_cf_run" >"$_tn_work/cf_ha.txt" 2>/dev/null &
+	if [ -n "$_ts_pid" ] && command -v tailscale >/dev/null 2>&1; then
+		{ run_tmo 3 tailscale status --json >"$_tn_work/tsst.json" 2>/dev/null || true; } &
+		{ run_tmo 3 tailscale debug prefs >"$_tn_work/tspf.json" 2>/dev/null || true; } &
+	fi
+
+	_cf_bin="$(command -v cloudflared 2>/dev/null || true)"
 	_cf_ver=""
-	command -v cloudflared >/dev/null 2>&1 && _cf_ver="$(cloudflared --version 2>/dev/null | awk '{print $3}' | head -n 1)"
+	[ -n "$_cf_bin" ] && _cf_ver="$(cached_bin_version cloudflared "$_cf_bin" "$_cf_bin" --version | awk '{print $3}')"
 	_cf_mode="$(cf_mode_current)"
 	_cf_proto="$(cf_protocol_current)"
-	_cf_conns="$(cf_ha_connections)"
 	_cf_ing="$(cf_parse_ingress_json)"
 	_cf_hosts="$(printf '%s' "$_cf_ing" | jq -c '[.[].hostname]')"
 
@@ -196,7 +201,63 @@ cmd_tunnel_info() {
 	_tok_mtime="$(file_mtime "$CF_TOKEN_FILE")"
 	_cfg_mtime="$(file_mtime "$CF_CONF")"
 
-	_ts_info="$(ts_full_info_json)"
+	_ts_rss="$(rss_of_pid "$_ts_pid")"
+	_ts_en="$(svc_enabled tailscale)"
+	_ts_fw_mode="$(uci -q get tailscale.settings.fw_mode 2>/dev/null || echo nftables)"
+	_ts_port="$(uci -q get tailscale.settings.port 2>/dev/null || echo 41641)"
+	case "$_ts_port" in ''|*[!0-9]*) _ts_port=41641 ;; esac
+
+	wait
+
+	if [ "$_cf_run" = "true" ]; then
+		_cf_ports="$(ports_to_json_array "$(ports_of_pid_from_file "$_cf_pid" "$_tn_work/netstat.txt")")"
+	else
+		_cf_ports="[]"
+	fi
+	_cf_conns="$(cat "$_tn_work/cf_ha.txt" 2>/dev/null | tr -cd '0-9')"
+	[ -n "$_cf_conns" ] || _cf_conns=0
+
+	if [ -n "$_ts_pid" ]; then
+		_ts_run=true
+		_ts_ports="$(ports_to_json_array "$(ports_of_pid_from_file "$_ts_pid" "$_tn_work/netstat.txt")")"
+		_ts_pid_json="$_ts_pid"
+	else
+		_ts_run=false
+		_ts_ports="[]"
+		_ts_pid_json="null"
+	fi
+	_st_json='{"state":"Stopped","ips":[],"hostname":"","dns_name":"","online":false,"peers":[]}'
+	_pf_json='{"advertise_exit_node":false,"advertise_routes":[],"accept_routes":false,"accept_dns":false}'
+	if [ -s "$_tn_work/tsst.json" ]; then
+		_st_json="$(jq -c '{
+			state: (.BackendState // "unknown"),
+			ips: (.TailscaleIPs // []),
+			hostname: (.Self.HostName // ""),
+			dns_name: (.Self.DNSName // ""),
+			online: (.Self.Online // false),
+			peers: [
+				(.Peer // {}) | to_entries[] | {
+					host: (.value.HostName // ""),
+					ips: (.value.TailscaleIPs // []),
+					online: (.value.Online // false),
+					os: (.value.OS // "")
+				}
+			] | sort_by((if .online then "0" else "1" end) + .host)
+		}' "$_tn_work/tsst.json" 2>/dev/null || echo "$_st_json")"
+	fi
+	if [ -s "$_tn_work/tspf.json" ]; then
+		_pf_json="$(jq -c '
+			(.AdvertiseRoutes // []) as $r |
+			{
+				advertise_exit_node: (($r | index("0.0.0.0/0") != null) or ($r | index("::/0") != null)),
+				advertise_routes: ($r | map(select(. != "0.0.0.0/0" and . != "::/0"))),
+				accept_routes: (.RouteAll // false),
+				accept_dns: (.CorpDNS // false)
+			}
+		' "$_tn_work/tspf.json" 2>/dev/null || echo "$_pf_json")"
+	fi
+	_ts_info="$(printf '{"service":{"running":%s,"enabled":%s,"pid":%s,"rss_kb":%d,"ports":%s},"uci":{"fw_mode":"%s","port":%d},"status":%s,"prefs":%s}\n' \
+		"$_ts_run" "$_ts_en" "$_ts_pid_json" "${_ts_rss:-0}" "$_ts_ports" "$(jstr "$_ts_fw_mode")" "$_ts_port" "$_st_json" "$_pf_json")"
 
 	jq -cn \
 		--argjson cf_running "$_cf_run" \

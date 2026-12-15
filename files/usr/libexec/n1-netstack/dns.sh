@@ -6,8 +6,13 @@ CUSTOM_GFW_FILE="$MOSDNS_CFG_DIR/custom_gfw.txt"
 BLACKLIST_FILE="$MOSDNS_CFG_DIR/blacklist.txt"
 
 mosdns_parse_metrics() {
+	_running="${1:-true}"
+	if [ "$_running" != "true" ]; then
+		echo '{"reachable":false,"caches":{}}'
+		return
+	fi
 	_tmp="$(mktemp /tmp/n1-metrics.XXXXXX 2>/dev/null)" || { echo '{"reachable":false,"caches":{}}'; return; }
-	if ! run_tmo 3 curl -fsS http://127.0.0.1:9090/metrics >"$_tmp" 2>/dev/null; then
+	if ! run_tmo 2 curl -fsS --connect-timeout 1 --max-time 1 http://127.0.0.1:9090/metrics >"$_tmp" 2>/dev/null; then
 		rm -f "$_tmp"
 		echo '{"reachable":false,"caches":{}}'
 		return
@@ -45,6 +50,25 @@ mosdns_parse_metrics() {
 }
 
 mosdns_rule_files_json() {
+	_sig="$(file_sig \
+		"$MOSDNS_CFG_DIR/ads.txt" \
+		"$MOSDNS_CFG_DIR/china_domain_list.txt" \
+		"$MOSDNS_RULES_DIR/china_ip_list.txt" \
+		"$MOSDNS_RULES_DIR/gfw_domains.txt" \
+		"$BLACKLIST_FILE" \
+		"$MOSDNS_CFG_DIR/whitelist.txt")"
+	_cf="/tmp/n1-cache-dns-rules.json"
+	if [ -r "$_cf" ]; then
+		_first="$(head -n 1 "$_cf" 2>/dev/null)"
+		if [ "$_first" = "$_sig" ]; then
+			_cached="$(tail -n +2 "$_cf" 2>/dev/null)"
+			if [ -n "$_cached" ]; then
+				printf '%s\n' "$_cached"
+				return
+			fi
+		fi
+	fi
+
 	_items=""
 	for _spec in \
 		"ads.txt|$MOSDNS_CFG_DIR/ads.txt|广告拦截域名集" \
@@ -57,17 +81,24 @@ mosdns_rule_files_json() {
 		_rest="${_spec#*|}"
 		_path="${_rest%%|*}"
 		_desc="${_rest#*|}"
-		_lines="$(file_lines "$_path")"
-		_mtime="$(file_mtime "$_path")"
-		_bytes="$(file_bytes "$_path")"
-		[ -f "$_path" ] && _ex=true || _ex=false
-		_obj="$(jq -cn --arg name "$_name" --arg path "$_path" --arg desc "$_desc" \
-			--argjson exists "$_ex" --argjson lines "${_lines:-0}" \
-			--argjson bytes "${_bytes:-0}" --arg updated_at "$_mtime" \
-			'{name:$name, path:$path, desc:$desc, exists:$exists, lines:$lines, bytes:$bytes, updated_at:$updated_at}')"
+		if [ -f "$_path" ]; then
+			_ex=true
+			_lines="$(file_lines "$_path")"
+			_mtime="$(file_mtime "$_path")"
+			_bytes="$(file_bytes "$_path")"
+		else
+			_ex=false
+			_lines=0
+			_mtime=""
+			_bytes=0
+		fi
+		_obj="$(printf '{"name":"%s","path":"%s","desc":"%s","exists":%s,"lines":%d,"bytes":%d,"updated_at":"%s"}' \
+			"$(jstr "$_name")" "$(jstr "$_path")" "$(jstr "$_desc")" "$_ex" "${_lines:-0}" "${_bytes:-0}" "$(jstr "$_mtime")")"
 		if [ -z "$_items" ]; then _items="$_obj"; else _items="${_items},${_obj}"; fi
 	done
-	printf '[%s]\n' "$_items"
+	_out="[${_items}]"
+	printf '%s\n%s\n' "$_sig" "$_out" >"${_cf}.tmp.$$" 2>/dev/null && mv -f "${_cf}.tmp.$$" "$_cf" 2>/dev/null || rm -f "${_cf}.tmp.$$"
+	printf '%s\n' "$_out"
 }
 
 # 将 mosdns/config.yaml 通过 mosdns config conv 转成 JSON 并提取配置字段
@@ -80,9 +111,23 @@ mosdns_yaml_to_json() {
 }
 
 mosdns_extract_config() {
+	[ -f "$MOSDNS_CONF" ] || { echo '{}'; return; }
+	_sig="$(file_sig "$MOSDNS_CONF")"
+	_cf="/tmp/n1-cache-dns-cfg.json"
+	if [ -r "$_cf" ]; then
+		_first="$(head -n 1 "$_cf" 2>/dev/null)"
+		if [ "$_first" = "$_sig" ]; then
+			_cached="$(tail -n +2 "$_cf" 2>/dev/null)"
+			if [ -n "$_cached" ]; then
+				printf '%s\n' "$_cached"
+				return
+			fi
+		fi
+	fi
+
 	_work="$(mktemp -d /tmp/n1-mdparse.XXXXXX 2>/dev/null)" || { echo '{}'; return; }
-	if [ -f "$MOSDNS_CONF" ] && mosdns_yaml_to_json "$MOSDNS_CONF" "$_work/cfg.json"; then
-		jq -c '
+	if mosdns_yaml_to_json "$MOSDNS_CONF" "$_work/cfg.json"; then
+		_res="$(jq -c '
 			def plugin(t): ((.plugins // []) | map(select(.tag == t)) | .[0]);
 			def seq_has_match(t; m1; m2):
 				((plugin(t).args // []) | any(
@@ -107,7 +152,9 @@ mosdns_extract_config() {
 				estgoss_ecs_enabled: (estgoss_entry != null),
 				estgoss_ecs_subnet: (if estgoss_entry != null then (estgoss_entry.exec | ltrimstr("ecs ")) else "120.233.0.0/16" end)
 			}
-		' "$_work/cfg.json" 2>/dev/null || echo '{}'
+		' "$_work/cfg.json" 2>/dev/null || echo '{}')"
+		printf '%s\n%s\n' "$_sig" "$_res" >"${_cf}.tmp.$$" 2>/dev/null && mv -f "${_cf}.tmp.$$" "$_cf" 2>/dev/null || rm -f "${_cf}.tmp.$$"
+		printf '%s\n' "$_res"
 	else
 		echo '{}'
 	fi
@@ -128,7 +175,7 @@ cmd_dns_info() {
 		_pid_json="null"
 	fi
 
-	_metrics="$(mosdns_parse_metrics)"
+	_metrics="$(mosdns_parse_metrics "$_run")"
 	_rfiles="$(mosdns_rule_files_json)"
 	_cfg="$(mosdns_extract_config)"
 

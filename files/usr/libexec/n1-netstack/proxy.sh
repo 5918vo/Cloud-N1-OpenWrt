@@ -6,26 +6,27 @@ mihomo_api() {
 	_method="$1"
 	_path="$2"
 	_body="${3:-}"
+	_tmo="${4:-2}"
 	_sec="$(read_mihomo_secret)"
 	_url="http://127.0.0.1:9095${_path}"
 	if [ -n "$_body" ]; then
 		if [ -n "$_sec" ]; then
-			run_tmo 8 curl -sS -X "$_method" \
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -X "$_method" \
 				-H "Authorization: Bearer ${_sec}" \
 				-H "Content-Type: application/json" \
 				-d "$_body" "$_url" 2>/dev/null
 		else
-			run_tmo 8 curl -sS -X "$_method" \
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -X "$_method" \
 				-H "Content-Type: application/json" \
 				-d "$_body" "$_url" 2>/dev/null
 		fi
 	else
 		if [ -n "$_sec" ]; then
-			run_tmo 8 curl -sS -X "$_method" \
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -X "$_method" \
 				-H "Authorization: Bearer ${_sec}" \
 				"$_url" 2>/dev/null
 		else
-			run_tmo 8 curl -sS -X "$_method" "$_url" 2>/dev/null
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -X "$_method" "$_url" 2>/dev/null
 		fi
 	fi
 }
@@ -34,26 +35,27 @@ mihomo_api_code() {
 	_method="$1"
 	_path="$2"
 	_body="${3:-}"
+	_tmo="${4:-3}"
 	_sec="$(read_mihomo_secret)"
 	_url="http://127.0.0.1:9095${_path}"
 	if [ -n "$_body" ]; then
 		if [ -n "$_sec" ]; then
-			run_tmo 8 curl -sS -o /dev/null -w '%{http_code}' -X "$_method" \
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -o /dev/null -w '%{http_code}' -X "$_method" \
 				-H "Authorization: Bearer ${_sec}" \
 				-H "Content-Type: application/json" \
 				-d "$_body" "$_url" 2>/dev/null || echo 000
 		else
-			run_tmo 8 curl -sS -o /dev/null -w '%{http_code}' -X "$_method" \
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -o /dev/null -w '%{http_code}' -X "$_method" \
 				-H "Content-Type: application/json" \
 				-d "$_body" "$_url" 2>/dev/null || echo 000
 		fi
 	else
 		if [ -n "$_sec" ]; then
-			run_tmo 8 curl -sS -o /dev/null -w '%{http_code}' -X "$_method" \
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -o /dev/null -w '%{http_code}' -X "$_method" \
 				-H "Authorization: Bearer ${_sec}" \
 				"$_url" 2>/dev/null || echo 000
 		else
-			run_tmo 8 curl -sS -o /dev/null -w '%{http_code}' -X "$_method" "$_url" 2>/dev/null || echo 000
+			run_tmo $((_tmo + 1)) curl -sS --connect-timeout 1 --max-time "$_tmo" -o /dev/null -w '%{http_code}' -X "$_method" "$_url" 2>/dev/null || echo 000
 		fi
 	fi
 }
@@ -63,8 +65,13 @@ uri_encode() {
 }
 
 read_tproxy_conf_json() {
-	_enabled=false
-	nft_table_exists ip n1_tproxy && _enabled=true
+	_pre_nft="${1:-}"
+	if [ -n "$_pre_nft" ]; then
+		_nft_active="$_pre_nft"
+	else
+		if nft_table_exists ip n1_tproxy; then _nft_active=true; else _nft_active=false; fi
+	fi
+	_enabled="$_nft_active"
 	_mode="blacklist"
 	_b_ips=""
 	_b_macs=""
@@ -85,39 +92,16 @@ read_tproxy_conf_json() {
 		_cidrs="${TPROXY_CUSTOM_DIRECT_CIDRS:-}"
 	fi
 
-	_nft_active=false
-	nft_table_exists ip n1_tproxy && _nft_active=true
-	_cn_cnt="$(file_lines "$MOSDNS_RULES_DIR/china_ip_list.txt")"
+	_cn_cnt="$(cached_file_lines china-ip "$MOSDNS_RULES_DIR/china_ip_list.txt")"
 
-	_to_arr() {
-		if [ -z "$1" ]; then
-			echo "[]"
-		else
-			printf '%s\n' "$1" | tr ', ' '\n' | sed '/^$/d' | jq -R . | jq -cs .
-		fi
-	}
-
-	jq -cn \
-		--argjson enabled "$_enabled" \
-		--argjson nft_active "$_nft_active" \
-		--arg mode "$_mode" \
-		--argjson bypass_ips "$(_to_arr "$_b_ips")" \
-		--argjson bypass_macs "$(_to_arr "$_b_macs")" \
-		--argjson whitelist_ips "$(_to_arr "$_w_ips")" \
-		--argjson whitelist_macs "$(_to_arr "$_w_macs")" \
-		--argjson custom_direct_cidrs "$(_to_arr "$_cidrs")" \
-		--argjson china_ip_count "${_cn_cnt:-0}" \
-		'{
-			enabled: $enabled,
-			nft_active: $nft_active,
-			mode: $mode,
-			bypass_ips: $bypass_ips,
-			bypass_macs: $bypass_macs,
-			whitelist_ips: $whitelist_ips,
-			whitelist_macs: $whitelist_macs,
-			custom_direct_cidrs: $custom_direct_cidrs,
-			china_ip_count: $china_ip_count
-		}'
+	printf '{"enabled":%s,"nft_active":%s,"mode":"%s","bypass_ips":%s,"bypass_macs":%s,"whitelist_ips":%s,"whitelist_macs":%s,"custom_direct_cidrs":%s,"china_ip_count":%d}\n' \
+		"$_enabled" "$_nft_active" "$(jstr "$_mode")" \
+		"$(csv_to_json_array "$_b_ips")" \
+		"$(csv_to_json_array "$_b_macs")" \
+		"$(csv_to_json_array "$_w_ips")" \
+		"$(csv_to_json_array "$_w_macs")" \
+		"$(csv_to_json_array "$_cidrs")" \
+		"${_cn_cnt:-0}"
 }
 
 header_val() {
@@ -129,6 +113,30 @@ header_val() {
 }
 
 cmd_proxy_info() {
+	_px_work="$(mktemp -d /tmp/n1-px.XXXXXX 2>/dev/null)" || _px_work="/tmp/n1-px.$$"
+	mkdir -p "$_px_work" 2>/dev/null || true
+	trap 'rm -rf "$_px_work"' EXIT
+
+	_mh_pid="$(pid_of mihomo)"
+	_mh_rss="$(rss_of_pid "$_mh_pid")"
+	_mh_en="$(svc_enabled mihomo)"
+	if [ -n "$_mh_pid" ]; then
+		_mh_run=true
+		_mh_pid_json="$_mh_pid"
+	else
+		_mh_run=false
+		_mh_pid_json="null"
+	fi
+	_tp_en="$(svc_enabled n1-tproxy)"
+	if nft_table_exists ip n1_tproxy; then _tp_run=true; else _tp_run=false; fi
+
+	# 并行拉取 netstat、/configs、/proxies（mihomo 停服时立即跳过）
+	if [ "$_mh_run" = "true" ]; then
+		ports_of_pid "$_mh_pid" >"$_px_work/ports.txt" 2>/dev/null &
+		mihomo_api GET /configs "" 2 >"$_px_work/configs.json" 2>/dev/null &
+		mihomo_api GET /proxies "" 2 >"$_px_work/proxies.json" 2>/dev/null &
+	fi
+
 	[ -s "$MIHOMO_SUB_FILE" ] && _sub_set=true || _sub_set=false
 	_sub_upd="$(file_mtime "$MIHOMO_SUB_FILE")"
 	_cfg_upd="$(file_mtime "$MIHOMO_CONF")"
@@ -139,19 +147,60 @@ cmd_proxy_info() {
 		_hdr="$(sed 's/^secret:.*/secret: "__API_SECRET__"/' "$MIHOMO_HEADER" 2>/dev/null)"
 	fi
 
-	# 优先读运行中 mihomo /configs，失败回退 header.yaml
-	_live_cfg="$(mihomo_api GET /configs)"
-	if printf '%s' "$_live_cfg" | jq -e '.mode' >/dev/null 2>&1; then
-		_mh_cfg="$(printf '%s' "$_live_cfg" | jq -c '{
-			mixed_port: (.["mixed-port"] // 7890),
-			tproxy_port: (.["tproxy-port"] // 7893),
-			allow_lan: (.["allow-lan"] // true),
-			mode: (.mode // "rule"),
-			ipv6: (.ipv6 // false),
-			log_level: (.["log-level"] // "warning"),
-			api_reachable: true
-		}')"
+	_tp_json="$(read_tproxy_conf_json "$_tp_run")"
+
+	wait
+
+	if [ "$_mh_run" = "true" ]; then
+		_mh_ports="$(ports_to_json_array "$(cat "$_px_work/ports.txt" 2>/dev/null)")"
 	else
+		_mh_ports="[]"
+	fi
+
+	# 仅在 mihomo 运行时解析 9095 API，停服立即跳过并回退 header.yaml
+	_mh_cfg=""
+	_groups='[]'
+	if [ "$_mh_run" = "true" ]; then
+		if [ -s "$_px_work/configs.json" ]; then
+			_mh_cfg="$(jq -ce 'if .mode then {
+				mixed_port: (.["mixed-port"] // 7890),
+				tproxy_port: (.["tproxy-port"] // 7893),
+				allow_lan: (.["allow-lan"] // true),
+				mode: (.mode // "rule"),
+				ipv6: (.ipv6 // false),
+				log_level: (.["log-level"] // "warning"),
+				api_reachable: true
+			} else empty end' "$_px_work/configs.json" 2>/dev/null || true)"
+		fi
+
+		if [ -s "$_px_work/proxies.json" ]; then
+			_groups="$(jq -c '
+				if .proxies then
+					.proxies as $all |
+					[
+						$all | to_entries[]
+						| select(.value.type == "Selector" or .value.type == "URLTest" or .value.type == "Fallback" or .value.type == "LoadBalance")
+						| {
+							name: .key,
+							type: .value.type,
+							now: (.value.now // ""),
+							all: [
+								(.value.all // [])[] as $n |
+								($all[$n] // {}) as $info |
+								{
+									name: $n,
+									type: ($info.type // "Unknown"),
+									delay: (if (($info.history // []) | length) > 0 then ($info.history[-1].delay // 0) else 0 end)
+								}
+							]
+						}
+					] | sort_by(if .name == "GLOBAL" then "zzz" else .name end)
+				else [] end
+			' "$_px_work/proxies.json" 2>/dev/null || echo '[]')"
+		fi
+	fi
+
+	if [ -z "$_mh_cfg" ]; then
 		_mp="$(header_val mixed-port 7890)"
 		_tp="$(header_val tproxy-port 7893)"
 		_al="$(header_val allow-lan true)"
@@ -162,57 +211,9 @@ cmd_proxy_info() {
 		case "$_tp" in ''|*[!0-9]*) _tp=7893 ;; esac
 		case "$_al" in true|false) ;; *) _al=true ;; esac
 		case "$_v6" in true|false) ;; *) _v6=false ;; esac
-		_mh_cfg="$(jq -cn \
-			--argjson mp "$_mp" --argjson tp "$_tp" \
-			--argjson al "$_al" --arg md "$_md" \
-			--argjson v6 "$_v6" --arg ll "$_ll" \
-			'{mixed_port:$mp, tproxy_port:$tp, allow_lan:$al, mode:$md, ipv6:$v6, log_level:$ll, api_reachable:false}')"
+		_mh_cfg="$(printf '{"mixed_port":%d,"tproxy_port":%d,"allow_lan":%s,"mode":"%s","ipv6":%s,"log_level":"%s","api_reachable":false}\n' \
+			"$_mp" "$_tp" "$_al" "$(jstr "$_md")" "$_v6" "$(jstr "$_ll")")"
 	fi
-
-	# 通过本机 .api-secret 代理查询 /proxies，只返回策略组与节点名/延迟
-	_raw_proxies="$(mihomo_api GET /proxies)"
-	if printf '%s' "$_raw_proxies" | jq -e '.proxies' >/dev/null 2>&1; then
-		_groups="$(printf '%s' "$_raw_proxies" | jq -c '
-			.proxies as $all |
-			[
-				$all | to_entries[]
-				| select(.value.type == "Selector" or .value.type == "URLTest" or .value.type == "Fallback" or .value.type == "LoadBalance")
-				| {
-					name: .key,
-					type: .value.type,
-					now: (.value.now // ""),
-					all: [
-						(.value.all // [])[] as $n |
-						($all[$n] // {}) as $info |
-						{
-							name: $n,
-							type: ($info.type // "Unknown"),
-							delay: (if (($info.history // []) | length) > 0 then ($info.history[-1].delay // 0) else 0 end)
-						}
-					]
-				}
-			] | sort_by(if .name == "GLOBAL" then "zzz" else .name end)
-		' 2>/dev/null || echo '[]')"
-	else
-		_groups='[]'
-	fi
-
-	_tp_json="$(read_tproxy_conf_json)"
-
-	_mh_pid="$(pid_of mihomo)"
-	_mh_rss="$(rss_of_pid "$_mh_pid")"
-	_mh_en="$(svc_enabled mihomo)"
-	if [ -n "$_mh_pid" ]; then
-		_mh_run=true
-		_mh_ports="$(ports_to_json_array "$(ports_of_pid "$_mh_pid")")"
-		_mh_pid_json="$_mh_pid"
-	else
-		_mh_run=false
-		_mh_ports="[]"
-		_mh_pid_json="null"
-	fi
-	_tp_en="$(svc_enabled n1-tproxy)"
-	if nft_table_exists ip n1_tproxy; then _tp_run=true; else _tp_run=false; fi
 
 	jq -cn \
 		--argjson mh_run "$_mh_run" \
@@ -496,7 +497,7 @@ cmd_proxy_delay() {
 	_enc="$(uri_encode "$_name")"
 	_qs="timeout=5000&url=http%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
 	if [ "$_kind" = "node" ]; then
-		_res="$(mihomo_api GET "/proxies/${_enc}/delay?${_qs}")"
+		_res="$(mihomo_api GET "/proxies/${_enc}/delay?${_qs}" "" 7)"
 		if printf '%s' "$_res" | jq -e '.delay' >/dev/null 2>&1; then
 			_d="$(printf '%s' "$_res" | jq '.delay')"
 			jq -cn --arg n "$_name" --argjson d "$_d" '{ok:true, delays:{($n):$d}, message:"测延迟完成"}'
@@ -504,7 +505,7 @@ cmd_proxy_delay() {
 			jq -cn --arg n "$_name" '{ok:false, delays:{($n):0}, message:"节点测延迟超时或失败"}'
 		fi
 	else
-		_res="$(mihomo_api GET "/group/${_enc}/delay?${_qs}")"
+		_res="$(mihomo_api GET "/group/${_enc}/delay?${_qs}" "" 7)"
 		if printf '%s' "$_res" | jq -e 'type == "object"' >/dev/null 2>&1; then
 			jq -cn --argjson delays "$_res" '{ok:true, delays:$delays, message:"策略组延迟测试完成"}'
 		else
@@ -955,8 +956,8 @@ cmd_proxy_save_tproxy() {
 
 # 读取局域网设备列表（ip neigh br-lan + /etc/hosts + device-names.conf + tproxy 分流状态）
 cmd_proxy_devices() {
-	_enabled=false
-	nft_table_exists ip n1_tproxy && _enabled=true
+	if nft_table_exists ip n1_tproxy; then _nft_active=true; else _nft_active=false; fi
+	_enabled="$_nft_active"
 	_mode="blacklist"
 	_b_ips=""
 	_b_macs=""
@@ -975,46 +976,44 @@ cmd_proxy_devices() {
 		_w_macs="$(printf '%s' "${TPROXY_WHITELIST_MACS:-}" | tr 'A-F ' 'a-f,')"
 	fi
 
-	_nft_active=false
-	nft_table_exists ip n1_tproxy && _nft_active=true
-
 	_hosts_json='{}'
 	if [ -r /etc/hosts ]; then
 		_hosts_json="$(awk '
 			/^[[:space:]]*#/ || NF < 2 { next }
 			$1 ~ /^192\.168\.5\.[0-9]+$/ {
-				if (!seen[$1]++) printf "%s\t%s\n", $1, $2
+				if (!seen[$1]++) {
+					k = $1; v = $2
+					gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v)
+					out = (out == "" ? "" : out ",") "\"" k "\":\"" v "\""
+				}
 			}
-		' /etc/hosts 2>/dev/null | jq -Rn '
-			reduce (inputs | split("\t")) as $r ({};
-				if ($r | length) >= 2 then .[$r[0]] = $r[1] else . end
-			)
-		' 2>/dev/null || echo '{}')"
+			END { printf "{%s}\n", out }
+		' /etc/hosts 2>/dev/null || echo '{}')"
 	fi
 
 	_names_json='{}'
 	if [ -r "$DEVICE_NAMES_CONF" ]; then
 		_names_json="$(awk -F '\t' '
 			NF >= 2 && $1 != "" {
-				k = tolower($1)
-				v = $2
+				k = tolower($1); v = $2
 				gsub(/\r/, "", v)
-				if (v != "") printf "%s\t%s\n", k, v
+				if (v != "") {
+					gsub(/\\/, "\\\\", k); gsub(/"/, "\\\"", k)
+					gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v)
+					map[k] = v
+				}
 			}
-		' "$DEVICE_NAMES_CONF" 2>/dev/null | jq -Rn '
-			reduce (inputs | split("\t")) as $r ({};
-				if ($r | length) >= 2 then .[$r[0]] = $r[1] else . end
-			)
-		' 2>/dev/null || echo '{}')"
+			END {
+				printf "{"
+				first = 1
+				for (k in map) {
+					printf "%s\"%s\":\"%s\"", (first ? "" : ","), k, map[k]
+					first = 0
+				}
+				printf "}\n"
+			}
+		' "$DEVICE_NAMES_CONF" 2>/dev/null || echo '{}')"
 	fi
-
-	_to_arr() {
-		if [ -z "$1" ]; then
-			echo "[]"
-		else
-			printf '%s\n' "$1" | tr ', ' '\n' | sed '/^$/d' | jq -R . | jq -cs .
-		fi
-	}
 
 	_devs_json="$(ip neigh show dev br-lan 2>/dev/null | awk '
 		$1 ~ /^192\.168\.5\.([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/ &&
@@ -1031,10 +1030,10 @@ cmd_proxy_devices() {
 		--arg mode "$_mode" \
 		--argjson hosts "$_hosts_json" \
 		--argjson names "$_names_json" \
-		--argjson b_ips "$(_to_arr "$_b_ips")" \
-		--argjson b_macs "$(_to_arr "$_b_macs")" \
-		--argjson w_ips "$(_to_arr "$_w_ips")" \
-		--argjson w_macs "$(_to_arr "$_w_macs")" \
+		--argjson b_ips "$(csv_to_json_array "$_b_ips")" \
+		--argjson b_macs "$(csv_to_json_array "$_b_macs")" \
+		--argjson w_ips "$(csv_to_json_array "$_w_ips")" \
+		--argjson w_macs "$(csv_to_json_array "$_w_macs")" \
 		'
 		[
 			inputs | split("\t") | select(length >= 4) |

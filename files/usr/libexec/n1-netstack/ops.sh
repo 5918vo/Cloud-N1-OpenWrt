@@ -29,25 +29,10 @@ read_watchdog_conf_json() {
 		[ -n "$_m" ] && _interval="$_m"
 	fi
 
-	_svcs_json="$(printf '%s\n' "$_svcs" | tr ', ' '\n' | sed '/^$/d' | jq -R . | jq -cs .)"
+	_svcs_json="$(csv_to_json_array "$_svcs")"
 
-	jq -cn \
-		--argjson enabled "$_enabled" \
-		--argjson interval_min "${_interval:-2}" \
-		--argjson fail_threshold "${_fail:-2}" \
-		--argjson cooldown_window "${_cool_win:-600}" \
-		--argjson cooldown_max "${_cool_max:-2}" \
-		--arg dns_test_domain "$_dns_dom" \
-		--argjson services "$_svcs_json" \
-		'{
-			enabled: $enabled,
-			interval_min: $interval_min,
-			fail_threshold: $fail_threshold,
-			cooldown_window: $cooldown_window,
-			cooldown_max: $cooldown_max,
-			dns_test_domain: $dns_test_domain,
-			services: $services
-		}'
+	printf '{"enabled":%s,"interval_min":%d,"fail_threshold":%d,"cooldown_window":%d,"cooldown_max":%d,"dns_test_domain":"%s","services":%s}\n' \
+		"$_enabled" "${_interval:-2}" "${_fail:-2}" "${_cool_win:-600}" "${_cool_max:-2}" "$(jstr "$_dns_dom")" "$_svcs_json"
 }
 
 parse_cron_entry() {
@@ -55,55 +40,60 @@ parse_cron_entry() {
 	_def_min="$2"
 	_def_hr="$3"
 	_def_dow="$4"
-	_en=false
-	_min="$_def_min"
-	_hr="$_def_hr"
-	_dow="$_def_dow"
-
 	if [ -r "$CRONTAB_FILE" ]; then
-		_line="$(grep "$_pat" "$CRONTAB_FILE" 2>/dev/null | head -n 1)"
-		if [ -n "$_line" ]; then
-			case "$_line" in
-			\#DISABLED*)
-				_en=false
-				_clean="$(printf '%s' "$_line" | sed 's/^#DISABLED[[:space:]]*//')"
-				;;
-			\#*)
-				_en=false
-				_clean="$(printf '%s' "$_line" | sed 's/^#[[:space:]]*//')"
-				;;
-			*)
-				_en=true
-				_clean="$_line"
-				;;
-			esac
-			_p1="$(printf '%s' "$_clean" | awk '{print $1}')"
-			_p2="$(printf '%s' "$_clean" | awk '{print $2}')"
-			_p5="$(printf '%s' "$_clean" | awk '{print $5}')"
-			case "$_p1" in ''|*[!0-9]*) ;; *) _min="$_p1" ;; esac
-			case "$_p2" in ''|*[!0-9]*) ;; *) _hr="$_p2" ;; esac
-			case "$_p5" in '*'|[0-6]) _dow="$_p5" ;; esac
-		fi
+		awk -v pat="$_pat" -v dm="$_def_min" -v dh="$_def_hr" -v dd="$_def_dow" '
+			$0 ~ pat && !found {
+				found = 1
+				line = $0
+				if (line ~ /^#DISABLED/) {
+					en = "false"
+					sub(/^#DISABLED[[:space:]]*/, "", line)
+				} else if (line ~ /^#/) {
+					en = "false"
+					sub(/^#[[:space:]]*/, "", line)
+				} else {
+					en = "true"
+				}
+				n = split(line, a, /[[:space:]]+/)
+				m = (n >= 1 && a[1] ~ /^[0-9]+$/) ? a[1] : dm
+				h = (n >= 2 && a[2] ~ /^[0-9]+$/) ? a[2] : dh
+				d = (n >= 5 && a[5] ~ /^(\*|[0-6])$/) ? a[5] : dd
+			}
+			END {
+				if (!found) { en = "false"; m = dm; h = dh; d = dd }
+				printf "{\"enabled\":%s,\"minute\":%d,\"hour\":%d,\"dow\":\"%s\"}\n", en, m+0, h+0, d
+			}
+		' "$CRONTAB_FILE" 2>/dev/null
+	else
+		printf '{"enabled":false,"minute":%d,"hour":%d,"dow":"%s"}\n' "$_def_min" "$_def_hr" "$_def_dow"
 	fi
-
-	jq -cn --argjson enabled "$_en" --argjson minute "${_min:-0}" \
-		--argjson hour "${_hr:-0}" --arg dow "${_dow:-0}" \
-		'{enabled:$enabled, minute:$minute, hour:$hour, dow:$dow}'
 }
 
 cmd_ops_info() {
 	_wd_cfg="$(read_watchdog_conf_json)"
 	_wd_last="null"
-	[ -r "$WATCH_STATE" ] && jq -e '.ts' "$WATCH_STATE" >/dev/null 2>&1 && _wd_last="$(cat "$WATCH_STATE")"
+	if [ -r "$WATCH_STATE" ] && grep -q '"ts"' "$WATCH_STATE" 2>/dev/null; then
+		_cand="$(cat "$WATCH_STATE" 2>/dev/null)"
+		printf '%s' "$_cand" | jq -e '.ts' >/dev/null 2>&1 && _wd_last="$_cand"
+	fi
 	_wd_dry="null"
-	[ -r "$WATCH_DRY_STATE" ] && jq -e '.ts' "$WATCH_DRY_STATE" >/dev/null 2>&1 && _wd_dry="$(cat "$WATCH_DRY_STATE")"
+	if [ -r "$WATCH_DRY_STATE" ] && grep -q '"ts"' "$WATCH_DRY_STATE" 2>/dev/null; then
+		_cand="$(cat "$WATCH_DRY_STATE" 2>/dev/null)"
+		printf '%s' "$_cand" | jq -e '.ts' >/dev/null 2>&1 && _wd_dry="$_cand"
+	fi
 
 	_cr_rules="$(parse_cron_entry 'update-rules-and-sub\.sh' 30 4 0)"
 	_cr_magpie="$(parse_cron_entry 'update-magpie\.sh' 0 5 0)"
 
-	[ -f "$SNAPSHOT_FILE" ] && _snap_ex=true || _snap_ex=false
-	_snap_sz="$(file_bytes "$SNAPSHOT_FILE")"
-	_snap_mt="$(file_mtime "$SNAPSHOT_FILE")"
+	if [ -f "$SNAPSHOT_FILE" ]; then
+		_snap_ex=true
+		_snap_sz="$(file_bytes "$SNAPSHOT_FILE")"
+		_snap_mt="$(file_mtime "$SNAPSHOT_FILE")"
+	else
+		_snap_ex=false
+		_snap_sz=0
+		_snap_mt=""
+	fi
 
 	jq -cn \
 		--argjson watchdog "$_wd_cfg" \
@@ -355,7 +345,7 @@ cmd_ops_run_cron() {
 		(
 			flock -n 9 || exit 0
 			"$UPDATE_RULES_SCRIPT" --all >"$MANUAL_LOG" 2>&1
-		) 9>"$MANUAL_LOCK" >/dev/null 2>&1 &
+		) 9>"$MANUAL_LOCK" </dev/null >/dev/null 2>&1 &
 		json_ok "已在后台启动规则与订阅更新，请稍后查看 update-rules 日志"
 		;;
 	magpie)
@@ -367,7 +357,7 @@ cmd_ops_run_cron() {
 		(
 			flock -n 9 || exit 0
 			"$UPDATE_MAGPIE_SCRIPT" --now >/dev/null 2>&1
-		) 9>"$MAGPIE_MANUAL_LOCK" >/dev/null 2>&1 &
+		) 9>"$MAGPIE_MANUAL_LOCK" </dev/null >/dev/null 2>&1 &
 		json_ok "已在后台启动 Magpie 更新，请稍后查看 update-magpie 日志"
 		;;
 	*)

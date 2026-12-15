@@ -23,30 +23,28 @@ return view.extend({
 	refs: {},
 
 	load: function() {
-		return Promise.all([
-			n1api.call('proxy-info'),
-			n1api.call('proxy-devices')
-		]);
+		return Promise.resolve(null);
 	},
 
-	reloadData: function(showSpin) {
+	reloadInfo: function(showSpin) {
 		var self = this;
 		var iconEl = this.refs.refreshIcon;
 		var topIconEl = this.refs.shellHeader && this.refs.shellHeader.refreshIcon;
 		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
 		if (showSpin && topIconEl) topIconEl.classList.add('n1-spin');
-		return Promise.all([
-			n1api.call('proxy-info'),
-			n1api.call('proxy-devices')
-		]).then(function(res) {
+		return n1api.call('proxy-info').then(function(info) {
 			if (iconEl) iconEl.classList.remove('n1-spin');
 			if (topIconEl) topIconEl.classList.remove('n1-spin');
-			self.data = res[0] || {};
-			self.devicesData = res[1] || {};
+			self.data = info || {};
 			self.populate();
-			self.renderDevices();
-			return res[0];
+			return info;
 		});
+	},
+
+	reloadData: function(showSpin) {
+		var p1 = this.reloadInfo(showSpin);
+		var p2 = this.reloadDevices();
+		return Promise.all([ p1, p2 ]).then(function(res) { return res[0]; });
 	},
 
 	reloadDevices: function(btnEl) {
@@ -971,8 +969,19 @@ return view.extend({
 			])
 		]);
 
-		this.populate();
-		this.renderDevices();
+		if (this.data && this.data.ok) {
+			this.populate();
+			this.renderDevices();
+		}
+		else {
+			this.refs.svcStateBadge.className = 'n1-ov-badge info';
+			this.refs.svcStateBadge.textContent = '载入状态中…';
+			this.refs.devTbody.appendChild(E('tr', {}, [
+				E('td', { 'colspan': '5', 'class': 'n1-muted', 'style': 'padding:16px;text-align:center' }, '正在扫描局域网 ARP 设备列表…')
+			]));
+			this.reloadInfo(true);
+			this.reloadDevices();
+		}
 		return node;
 	},
 

@@ -136,15 +136,110 @@ rss_of_pid() {
 
 svc_enabled() {
 	_svc="$1"
-	if [ -x "/etc/init.d/$_svc" ] && "/etc/init.d/$_svc" enabled >/dev/null 2>&1; then
-		echo true
-	else
-		echo false
-	fi
+	for _l in /etc/rc.d/S[0-9][0-9]"$_svc"; do
+		if [ -L "$_l" ]; then
+			echo true
+			return
+		fi
+	done
+	echo false
 }
 
 nft_table_exists() {
-	nft list table "$1" "$2" >/dev/null 2>&1
+	nft list tables 2>/dev/null | grep -qx "table $1 $2"
+}
+
+# 快速获取一个或多个文件的 mtime:size 签名（用于 /tmp 零写盘缓存键，兼容无 stat 的 BusyBox）
+file_sig() {
+	if command -v ucode >/dev/null 2>&1; then
+		ucode -e '
+			import { stat } from "fs";
+			let out = [];
+			for (let i = 0; i < length(ARGV); i++) {
+				let s = stat(ARGV[i]);
+				push(out, s ? (s.mtime + ":" + s.size) : "0:0");
+			}
+			print(join("|", out));
+		' -- "$@" 2>/dev/null && return
+	fi
+	_res=""
+	for _p in "$@"; do
+		if [ -e "$_p" ]; then
+			_s="$(ls -ld "$_p" 2>/dev/null | awk '{print $5"_"$6"_"$7"_"$8}')"
+		else
+			_s="0:0"
+		fi
+		[ -z "$_res" ] && _res="$_s" || _res="${_res}|${_s}"
+	done
+	printf '%s' "$_res"
+}
+
+# 按二进制 mtime:size 缓存静态版本号到 /tmp（避免每次切 Tab 重复冷启动 Go/Bun 二进制）
+cached_bin_version() {
+	_key="$1"
+	_bin="$2"
+	shift 2
+	[ -x "$_bin" ] || { echo ""; return; }
+	_sig="$(file_sig "$_bin")"
+	_cf="/tmp/n1-cache-ver-${_key}.txt"
+	if [ -r "$_cf" ]; then
+		_first="$(head -n 1 "$_cf" 2>/dev/null)"
+		if [ "$_first" = "$_sig" ]; then
+			sed -n '2p' "$_cf" 2>/dev/null
+			return
+		fi
+	fi
+	_ver="$("$@" 2>/dev/null | head -n 1 | tr -d '\r\n')"
+	printf '%s\n%s\n' "$_sig" "$_ver" >"${_cf}.tmp.$$" 2>/dev/null && mv -f "${_cf}.tmp.$$" "$_cf" 2>/dev/null || rm -f "${_cf}.tmp.$$"
+	printf '%s' "$_ver"
+}
+
+# 缓存单个文本文件的行数（如 china_ip_list.txt，避免每次全文件扫描）
+cached_file_lines() {
+	_key="$1"
+	_file="$2"
+	[ -f "$_file" ] || { echo 0; return; }
+	_sig="$(file_sig "$_file")"
+	_cf="/tmp/n1-cache-lines-${_key}.txt"
+	if [ -r "$_cf" ]; then
+		_first="$(head -n 1 "$_cf" 2>/dev/null)"
+		if [ "$_first" = "$_sig" ]; then
+			_val="$(sed -n '2p' "$_cf" 2>/dev/null)"
+			case "$_val" in ''|*[!0-9]*) ;; *) printf '%s' "$_val"; return ;; esac
+		fi
+	fi
+	_val="$(wc -l < "$_file" 2>/dev/null | tr -d ' ')"
+	[ -n "$_val" ] || _val=0
+	printf '%s\n%s\n' "$_sig" "$_val" >"${_cf}.tmp.$$" 2>/dev/null && mv -f "${_cf}.tmp.$$" "$_cf" 2>/dev/null || rm -f "${_cf}.tmp.$$"
+	printf '%s' "$_val"
+}
+
+# 从已采集的 netstat -lntup 文本中按 PID 提取端口列表（去重升序，逗号分隔）
+ports_of_pid_from_file() {
+	_pid="$1"
+	_nsfile="$2"
+	[ -n "$_pid" ] && [ -r "$_nsfile" ] || return 0
+	awk -v p="${_pid}/" '
+		index($NF, p) == 1 {
+			addr = $4
+			sub(/.*:/, "", addr)
+			if (addr ~ /^[0-9]+$/ && !seen[addr]++) {
+				ports[++n] = addr + 0
+			}
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				for (j = i + 1; j <= n; j++) {
+					if (ports[j] < ports[i]) {
+						t = ports[i]; ports[i] = ports[j]; ports[j] = t
+					}
+				}
+			}
+			for (i = 1; i <= n; i++) {
+				printf "%s%d", (i > 1 ? "," : ""), ports[i]
+			}
+		}
+	' "$_nsfile"
 }
 
 # 获取指定 PID 监听的端口列表（逗号分隔，去重排序）
@@ -156,24 +251,68 @@ ports_of_pid() {
 			addr = $4
 			sub(/.*:/, "", addr)
 			if (addr ~ /^[0-9]+$/ && !seen[addr]++) {
-				ports[++n] = addr
+				ports[++n] = addr + 0
 			}
 		}
 		END {
 			for (i = 1; i <= n; i++) {
-				printf "%s%s", (i > 1 ? "," : ""), ports[i]
+				for (j = i + 1; j <= n; j++) {
+					if (ports[j] < ports[i]) {
+						t = ports[i]; ports[i] = ports[j]; ports[j] = t
+					}
+				}
+			}
+			for (i = 1; i <= n; i++) {
+				printf "%s%d", (i > 1 ? "," : ""), ports[i]
 			}
 		}
 	'
 }
 
+# 纯 awk 生成 JSON 字符串数组（零 jq fork）
 ports_to_json_array() {
 	_csv="$1"
 	if [ -z "$_csv" ]; then
 		echo "[]"
 		return
 	fi
-	printf '%s\n' "$_csv" | tr ',' '\n' | sort -n -u | jq -R . | jq -cs .
+	awk -v s="$_csv" 'BEGIN {
+		n = split(s, a, ",")
+		printf "["
+		first = 1
+		for (i = 1; i <= n; i++) {
+			if (a[i] != "") {
+				gsub(/\\/, "\\\\", a[i])
+				gsub(/"/, "\\\"", a[i])
+				printf "%s\"%s\"", (first ? "" : ","), a[i]
+				first = 0
+			}
+		}
+		printf "]\n"
+	}'
+}
+
+csv_to_json_array() {
+	_csv="$1"
+	if [ -z "$_csv" ]; then
+		echo "[]"
+		return
+	fi
+	awk -v s="$_csv" 'BEGIN {
+		gsub(/ /, ",", s)
+		n = split(s, a, ",")
+		printf "["
+		first = 1
+		for (i = 1; i <= n; i++) {
+			if (a[i] != "") {
+				gsub(/\\/, "\\\\", a[i])
+				gsub(/"/, "\\\"", a[i])
+				printf "%s\"%s\"", (first ? "" : ","), a[i]
+				first = 0
+			}
+		}
+		printf "]\n"
+	}'
 }
 
 file_mtime() {

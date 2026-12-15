@@ -219,6 +219,7 @@ return baseclass.extend({
 		return fs.exec(CTL, argv).then(function(res) {
 			var stdout = (res && res.stdout) ? res.stdout.trim() : '';
 			var stderr = (res && res.stderr) ? res.stderr.trim() : '';
+			var code = (res && typeof res.code === 'number') ? res.code : -1;
 			var data = null;
 
 			if (stdout) {
@@ -229,21 +230,27 @@ return baseclass.extend({
 					data = { ok: false, message: '返回数据解析失败，请稍后重试（' + e.message + '）', raw: stdout };
 				}
 			}
-			else {
+
+			if (!data || typeof data !== 'object') {
 				data = {
-					ok: (res && res.code === 0),
-					message: stderr || ('命令执行失败（退出码 ' + ((res && res.code) || -1) + '），请查看系统日志')
+					ok: (code === 0),
+					message: stderr || ('命令执行失败（退出码 ' + code + '），请查看系统日志')
 				};
 			}
 
-			if (res && typeof res.code === 'number')
-				data._exit_code = res.code;
+			if (code !== 0) {
+				data.ok = false;
+				if (!data.message)
+					data.message = stderr || ('命令执行失败（退出码 ' + code + '），请查看系统日志');
+			}
 
+			data._exit_code = code;
 			return data;
 		}).catch(function(err) {
 			return {
 				ok: false,
-				message: (err && err.message) ? err.message : '无法调用后端管理脚本，请检查 rpcd 服务状态'
+				_exit_code: -1,
+				message: (err && err.message) ? err.message : '无法调用后端管理脚本，请检查 rpcd 服务状态或操作是否超时'
 			};
 		});
 	},
@@ -436,18 +443,19 @@ return baseclass.extend({
 			onToggle: function(wantStart, setState, btnEl) {
 				if (wantStart) {
 					btnEl.disabled = true;
+					self.toast('正在启动 ' + meta.title + '…', 'info');
 					self.call('svc-start', [ svcId ]).then(function(res) {
 						btnEl.disabled = false;
-						if (!res.ok) {
+						if (!res || !res.ok) {
 							setState(false);
-							self.toast(meta.title + ' 启动失败：' + (res.message || '请查看服务日志'), 'danger');
+							self.toast(meta.title + ' 启动失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
 						}
 						else {
-							setState(true);
+							setState(res.running !== false);
 							self.toast(meta.title + ' 已启动', 'ok');
 						}
 						if (typeof opts.onChanged === 'function')
-							window.setTimeout(opts.onChanged, 1200);
+							window.setTimeout(opts.onChanged, 600);
 					});
 				}
 				else {
@@ -458,18 +466,19 @@ return baseclass.extend({
 						'danger',
 						function() {
 							btnEl.disabled = true;
+							self.toast('正在停止 ' + meta.title + '…', 'info');
 							self.call('svc-stop', [ svcId ]).then(function(res) {
 								btnEl.disabled = false;
-								if (!res.ok) {
+								if (!res || !res.ok) {
 									setState(true);
-									self.toast(meta.title + ' 停止失败：' + (res.message || '请查看服务日志'), 'danger');
+									self.toast(meta.title + ' 停止失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
 								}
 								else {
 									setState(false);
 									self.toast(meta.title + ' 已停止', 'warning');
 								}
 								if (typeof opts.onChanged === 'function')
-									window.setTimeout(opts.onChanged, 1200);
+									window.setTimeout(opts.onChanged, 600);
 							});
 						}
 					);
@@ -526,6 +535,8 @@ return baseclass.extend({
 		var dual = this.svcDualSwitches(svcId, {
 			onChanged: opts.onChanged
 		});
+		dual.runSw.setDisabled(true);
+		dual.autoSw.setDisabled(true);
 
 		var pidEl = E('span', { 'class': 'n1-ov-svc-pid' }, '载入中…');
 		var portsWrap = E('div', { 'class': 'n1-ov-svc-ports' });
@@ -538,17 +549,25 @@ return baseclass.extend({
 			'click': function() {
 				self.confirm(
 					'重启 ' + meta.title + '？',
-					'重启 ' + meta.title + (meta.subtitle ? ('（' + meta.subtitle + '）') : '') + '期间，相关连接会短暂中断数秒并自动恢复。',
+					'重启 ' + meta.title + (meta.subtitle ? ('（' + meta.subtitle + '）') : '') + '期间，相关连接会短暂中断数秒并自动恢复；若当前已停止则会直接拉起服务。',
 					'重启 ' + meta.title,
 					'primary',
 					function() {
 						restartBtn.disabled = true;
+						dual.runSw.setDisabled(true);
+						self.toast('正在重启 ' + meta.title + '…', 'info');
 						self.call('service-action', [ svcId, 'restart' ]).then(function(res) {
 							restartBtn.disabled = false;
-							self.toast(res.ok ? (meta.title + ' 已重启') : (meta.title + ' 重启失败：' + (res.message || '请查看服务日志')),
-								res.ok ? 'ok' : 'danger');
+							dual.runSw.setDisabled(false);
+							if (res && res.ok) {
+								dual.runSw.setChecked(res.running !== false);
+								self.toast(meta.title + ' 已重启并运行中', 'ok');
+							}
+							else {
+								self.toast(meta.title + ' 重启失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
+							}
 							if (typeof opts.onChanged === 'function')
-								window.setTimeout(opts.onChanged, 1600);
+								window.setTimeout(opts.onChanged, 600);
 						});
 					}
 				);
@@ -583,6 +602,8 @@ return baseclass.extend({
 				st = st || {};
 				var isUp = !!st.running;
 				card.className = 'n1-ov-svc-strip ' + (isUp ? 'is-up' : 'is-down');
+				dual.runSw.setDisabled(false);
+				dual.autoSw.setDisabled(false);
 				dual.update(st);
 
 				var rssKb = parseInt(st.rss_kb, 10) || 0;
@@ -823,18 +844,19 @@ return baseclass.extend({
 			onToggle: function(wantStart, setState, btnEl) {
 				if (wantStart) {
 					btnEl.disabled = true;
+					self.toast('正在启动 ' + meta.title + '…', 'info');
 					self.call('svc-start', [ svcId ]).then(function(res) {
 						btnEl.disabled = false;
-						if (!res.ok) {
+						if (!res || !res.ok) {
 							setState(false);
-							self.toast(meta.title + ' 启动失败：' + (res.message || '请查看服务日志'), 'danger');
+							self.toast(meta.title + ' 启动失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
 						}
 						else {
-							setState(true);
+							setState(res.running !== false);
 							self.toast(meta.title + ' 已启动', 'ok');
 						}
 						if (typeof opts.onChanged === 'function')
-							window.setTimeout(opts.onChanged, 1200);
+							window.setTimeout(opts.onChanged, 600);
 					});
 				}
 				else {
@@ -845,18 +867,19 @@ return baseclass.extend({
 						'danger',
 						function() {
 							btnEl.disabled = true;
+							self.toast('正在停止 ' + meta.title + '…', 'info');
 							self.call('svc-stop', [ svcId ]).then(function(res) {
 								btnEl.disabled = false;
-								if (!res.ok) {
+								if (!res || !res.ok) {
 									setState(true);
-									self.toast(meta.title + ' 停止失败：' + (res.message || '请查看服务日志'), 'danger');
+									self.toast(meta.title + ' 停止失败：' + ((res && res.message) || '请查看服务日志'), 'danger');
 								}
 								else {
 									setState(false);
 									self.toast(meta.title + ' 已停止', 'warning');
 								}
 								if (typeof opts.onChanged === 'function')
-									window.setTimeout(opts.onChanged, 1200);
+									window.setTimeout(opts.onChanged, 600);
 							});
 						}
 					);

@@ -19,7 +19,7 @@ return view.extend({
 	refs: {},
 
 	load: function() {
-		return n1api.call('dns-info');
+		return Promise.resolve(null);
 	},
 
 	reloadData: function(showSpin) {
@@ -607,7 +607,17 @@ return view.extend({
 			])
 		]);
 
-		this.populate();
+		if (this.data && this.data.ok) {
+			this.populate();
+		}
+		else {
+			this.refs.svcStateBadge.className = 'n1-ov-badge info';
+			this.refs.svcStateBadge.textContent = '载入状态中…';
+			this.refs.ruleTbody.appendChild(E('tr', {}, [
+				E('td', { 'colspan': '5', 'class': 'n1-muted', 'style': 'padding:16px;text-align:center' }, '正在加载规则文件与配置…')
+			]));
+			this.reloadData(true);
+		}
 		return node;
 	},
 
