@@ -9,7 +9,7 @@
  */
 
 var CTL = '/usr/libexec/n1-netstack-ctl';
-var CSS_VER = '20261214';
+var CSS_VER = '20261214b';
 var _uidSeq = 0;
 
 var SVG_NS = 'http://www.w3.org/2000/svg';
@@ -44,7 +44,12 @@ var ICON_PATHS = {
 	'arrow-right': ['M5 12h14', 'M13 5l7 7-7 7'],
 	close:         ['M18 6L6 18', 'M6 6l12 12'],
 	bolt:          ['M13 2L3 14h9l-1 8 10-12h-9l1-8z'],
-	save:          ['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z', 'M17 21v-8H7v8', 'M7 3v5h8']
+	save:          ['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z', 'M17 21v-8H7v8', 'M7 3v5h8'],
+	stethoscope:   ['M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3', 'M8 15v1a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6v-4', 'M20 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z'],
+	power:         ['M18.36 6.64a9 9 0 1 1-12.73 0', 'M12 2v10'],
+	edit:          ['M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7', 'M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z'],
+	chart:         ['M3 3v18h18', 'M7 15l4-4 3 3 6-7'],
+	laptop:        ['M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9', 'M2 18h20']
 };
 
 function makeSvgIcon(name, size) {
@@ -806,5 +811,192 @@ return baseclass.extend({
 			.split(/[\r\n,]+/)
 			.map(function(s) { return s.trim(); })
 			.filter(function(s) { return s.length > 0 && s.charAt(0) !== '#'; });
+	},
+
+	/*
+	 * 全链路体检（Home Net Doctor）共享面板组件：
+	 *   - Tab 1（overview.js，collapsible=true）与 Tab 6（ops.js，collapsible=false）复用
+	 *   - 展示 8 项只读体检结果（绿/黄/红状态徽章、耗时、修复提示）与一键复制脱敏报告
+	 */
+	formatDoctorReportText: function(report) {
+		if (!report || !Array.isArray(report.items)) return '';
+		var sum = report.summary || {};
+		var lines = [
+			'=== N1 旁路由全链路体检报告（已脱敏） ===',
+			'时间：' + (report.ts || '—') + ' · 总耗时：' + (report.duration_ms || 0) + ' ms',
+			'汇总：正常 ' + (sum.ok || 0) + ' / 警告 ' + (sum.warn || 0) + ' / 异常 ' + (sum.fail || 0) + '（共 ' + (sum.total || report.items.length) + ' 项）',
+			''
+		];
+		report.items.forEach(function(it, idx) {
+			var tag = (it.status === 'ok') ? '[OK]' : ((it.status === 'warn') ? '[WARN]' : '[FAIL]');
+			lines.push((idx + 1) + '. ' + tag + ' ' + (it.title || it.id) + ' (' + (it.latency_ms || 0) + ' ms)');
+			if (it.detail) lines.push('   详情：' + it.detail);
+			if (it.hint) lines.push('   建议：' + it.hint);
+		});
+		return lines.join('\n');
+	},
+
+	createDoctorPanel: function(opts) {
+		var self = this;
+		opts = opts || {};
+		var collapsible = !!opts.collapsible;
+		var lastReport = null;
+		var running = false;
+
+		var statusPill = E('span', { 'class': 'n1-pill' }, '未运行');
+		var metaEl = E('span', { 'class': 'n1-muted n1-num' }, '依次探测 DNS、代理 7890、TPROXY、CF 隧道、Magpie 网关与 Tailscale（约 3–6 秒）');
+		var gridEl = E('div', { 'class': 'n1-doctor-grid', 'aria-live': 'polite' });
+		var runBtnIcon = makeSvgIcon('stethoscope', 15);
+		var runBtnTxt = E('span', {}, '一键全链路体检');
+
+		var copyBtn = this.copyButton(function() {
+			return self.formatDoctorReportText(lastReport);
+		}, {
+			label: '复制脱敏报告',
+			doneLabel: '已复制报告',
+			toastMsg: '已复制脱敏体检报告到剪贴板'
+		});
+		copyBtn.disabled = true;
+
+		var runBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-btn n1-btn-primary n1-btn-sm has-icon',
+			'click': function() { runDoctor(); }
+		}, [ runBtnIcon, runBtnTxt ]);
+
+		var headerActions = [ runBtn, copyBtn ];
+		if (collapsible) {
+			headerActions.push(E('button', {
+				'type': 'button',
+				'class': 'n1-btn n1-btn-ghost n1-btn-icon',
+				'aria-label': '收起体检报告',
+				'click': function() { section.style.display = 'none'; }
+			}, [ makeSvgIcon('close', 15) ]));
+		}
+
+		var section = E('section', {
+			'class': 'n1-section n1-doctor-panel',
+			'aria-label': '全链路网络体检报告',
+			'style': collapsible ? 'display:none' : ''
+		}, [
+			E('div', { 'class': 'n1-section-header' }, [
+				E('div', {}, [
+					E('h3', {}, [ makeSvgIcon('stethoscope', 17), '全链路网络体检（Home Net Doctor）' ]),
+					E('div', { 'class': 'n1-doctor-summary' }, [ statusPill, metaEl ])
+				]),
+				E('div', { 'class': 'n1-inline-row' }, headerActions)
+			]),
+			gridEl
+		]);
+
+		function renderReport(report) {
+			gridEl.innerHTML = '';
+			if (!report || !report.ok || !Array.isArray(report.items)) {
+				statusPill.className = 'n1-pill bad';
+				statusPill.textContent = '体检失败';
+				metaEl.textContent = (report && report.message) ? report.message : '无法获取体检结果，请稍后重试';
+				copyBtn.disabled = true;
+				return;
+			}
+			lastReport = report;
+			copyBtn.disabled = false;
+
+			var sum = report.summary || {};
+			var overall = sum.overall || 'ok';
+			if (overall === 'ok') {
+				statusPill.className = 'n1-pill ok';
+				statusPill.textContent = (sum.ok || 0) + '/' + (sum.total || 8) + ' 全链路正常';
+			}
+			else if (overall === 'warn') {
+				statusPill.className = 'n1-pill warn';
+				statusPill.textContent = (sum.warn || 0) + ' 项警告 · ' + (sum.ok || 0) + ' 项正常';
+			}
+			else {
+				statusPill.className = 'n1-pill bad';
+				statusPill.textContent = (sum.fail || 0) + ' 项异常 · ' + (sum.warn || 0) + ' 项警告';
+			}
+
+			var tsStr = report.ts ? report.ts.replace('T', ' ').slice(0, 19) : '刚刚';
+			metaEl.textContent = '完成于 ' + tsStr + ' · 总耗时 ' + (report.duration_ms || 0) + ' ms';
+
+			report.items.forEach(function(it) {
+				var st = it.status || 'fail';
+				var pillCls = (st === 'ok') ? 'ok' : ((st === 'warn') ? 'warn' : 'bad');
+				var pillLabel = (st === 'ok') ? '正常' : ((st === 'warn') ? '警告' : '异常');
+				var pillIcon = (st === 'ok') ? 'check' : ((st === 'warn') ? 'alert' : 'error');
+
+				var cardBody = [
+					E('div', { 'class': 'n1-doctor-item-head' }, [
+						E('div', { 'class': 'n1-doctor-item-title' }, [
+							E('span', { 'class': 'n1-pill ' + pillCls }, [ makeSvgIcon(pillIcon, 12), pillLabel ]),
+							E('strong', {}, it.title || it.id)
+						]),
+						E('span', { 'class': 'n1-mono n1-muted' }, (it.latency_ms || 0) + ' ms')
+					]),
+					E('div', { 'class': 'n1-doctor-item-detail' }, it.detail || '—')
+				];
+
+				if (it.hint) {
+					cardBody.push(E('div', { 'class': 'n1-doctor-hint ' + pillCls }, [
+						makeSvgIcon('info', 13),
+						E('span', {}, it.hint)
+					]));
+				}
+
+				gridEl.appendChild(E('article', {
+					'class': 'n1-doctor-item is-' + pillCls,
+					'aria-label': (it.title || it.id) + '：' + pillLabel
+				}, cardBody));
+			});
+		}
+
+		function runDoctor(triggerBtn) {
+			if (running) return Promise.resolve(lastReport);
+			running = true;
+			if (collapsible) section.style.display = '';
+			runBtn.disabled = true;
+			if (triggerBtn && triggerBtn !== runBtn) triggerBtn.disabled = true;
+			runBtnTxt.textContent = '体检中…';
+			statusPill.className = 'n1-pill info';
+			statusPill.textContent = '探测中…';
+			metaEl.textContent = '正在执行 8 项非破坏性只读探测（DNS / 代理 / TPROXY / 隧道 / 网关 / 组网）…';
+			gridEl.innerHTML = '';
+			gridEl.appendChild(E('div', { 'class': 'n1-muted', 'style': 'padding:8px 2px' }, '正在逐项检测，请稍候约 3–6 秒…'));
+
+			return self.call('doctor-run').then(function(res) {
+				running = false;
+				runBtn.disabled = false;
+				if (triggerBtn && triggerBtn !== runBtn) triggerBtn.disabled = false;
+				runBtnTxt.textContent = '重新体检';
+				renderReport(res);
+				if (res && res.ok && res.summary) {
+					var ov = res.summary.overall;
+					self.toast(
+						ov === 'ok'
+							? ('全链路体检通过（' + res.summary.ok + '/' + res.summary.total + '，耗时 ' + (res.duration_ms || 0) + ' ms）')
+							: ('体检完成：' + (res.summary.fail || 0) + ' 项异常，' + (res.summary.warn || 0) + ' 项警告'),
+						ov === 'ok' ? 'ok' : (ov === 'warn' ? 'warning' : 'danger')
+					);
+				}
+				else {
+					self.toast((res && res.message) || '全链路体检执行失败', 'danger');
+				}
+				return res;
+			});
+		}
+
+		if (!collapsible) {
+			gridEl.appendChild(this.emptyState({
+				icon: 'stethoscope',
+				title: '尚未执行全链路体检',
+				desc: '点击右上角「一键全链路体检」对 8 项关键网络与网关链路做只读健康检查，不重启任何服务。'
+			}));
+		}
+
+		return {
+			el: section,
+			run: runDoctor,
+			getReport: function() { return lastReport; }
+		};
 	}
 });

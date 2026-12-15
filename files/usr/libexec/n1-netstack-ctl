@@ -53,6 +53,22 @@ watchdog-run)
 	. "$MOD_DIR/overview.sh"
 	cmd_watchdog_run "$@"
 	;;
+doctor-run)
+	. "$MOD_DIR/doctor.sh"
+	cmd_doctor_run "$@"
+	;;
+wol-list)
+	. "$MOD_DIR/wol.sh"
+	cmd_wol_list "$@"
+	;;
+wol-save)
+	. "$MOD_DIR/wol.sh"
+	cmd_wol_save "$@"
+	;;
+wol-wake)
+	. "$MOD_DIR/wol.sh"
+	cmd_wol_wake "$@"
+	;;
 
 # ===== Tab 2: DNS 与分流 (mosdns) =====
 dns-info)
@@ -112,6 +128,18 @@ proxy-delay)
 proxy-save-tproxy)
 	. "$MOD_DIR/proxy.sh"
 	cmd_proxy_save_tproxy "$@"
+	;;
+proxy-devices)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_devices "$@"
+	;;
+proxy-device-toggle)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_device_toggle "$@"
+	;;
+proxy-device-rename)
+	. "$MOD_DIR/proxy.sh"
+	cmd_proxy_device_rename "$@"
 	;;
 
 # ===== Tab 4: 模型网关 (magpie) =====

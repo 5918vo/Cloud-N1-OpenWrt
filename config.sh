@@ -79,6 +79,7 @@ CONFIG_PACKAGE_kmod-nf-flow=y
 CONFIG_PACKAGE_kmod-ipt-offload=y
 CONFIG_PACKAGE_wpad-basic-mbedtls=y
 CONFIG_PACKAGE_openssh-sftp-server=y
+CONFIG_PACKAGE_etherwake=y
 
 # 不启用重型/不需要组件
 # CONFIG_PACKAGE_docker is not set

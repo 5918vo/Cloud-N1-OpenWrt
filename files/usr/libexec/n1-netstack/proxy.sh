@@ -785,39 +785,85 @@ esac
 EOF
 }
 
-cmd_proxy_save_tproxy() {
-	_in="$(read_payload_to_file "$@")" || { json_err "无法读取 TPROXY 配置"; exit 1; }
-	_work="$(mktemp -d /tmp/n1-tpsave.XXXXXX 2>/dev/null)" || { rm -f "$_in"; json_err "无法创建临时目录"; exit 1; }
-	trap 'rm -f "$_in"; rm -rf "$_work"' EXIT
+DEVICE_NAMES_CONF="$CONFIG_DIR/device-names.conf"
 
-	if ! jq -e 'type == "object"' "$_in" >/dev/null 2>&1; then
-		json_err "JSON 格式无效"
-		exit 1
+proxy_valid_ipv4() {
+	_ip="$1"
+	printf '%s' "$_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+	awk -v ip="$_ip" 'BEGIN {
+		n = split(ip, a, ".")
+		if (n != 4) exit 1
+		for (i = 1; i <= 4; i++) {
+			if (a[i] + 0 < 0 || a[i] + 0 > 255) exit 1
+		}
+		if (ip == "0.0.0.0" || ip == "255.255.255.255") exit 1
+		exit 0
+	}'
+}
+
+proxy_valid_mac() {
+	printf '%s' "$1" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'
+}
+
+proxy_valid_remark() {
+	_nm="$1"
+	# 允许空字符串（表示清空备注）
+	[ -z "$_nm" ] && return 0
+	_len="$(printf '%s' "$_nm" | wc -c | tr -d ' ')"
+	[ "$_len" -le 96 ] || return 1
+	if printf '%s' "$_nm" | grep -qE '[[:cntrl:]`$\\|;<>]'; then
+		return 1
 	fi
+	return 0
+}
 
-	_enabled="$(jq -r 'if .enabled == false then "0" else "1" end' "$_in")"
-	_mode="$(jq -r '.mode // "blacklist"' "$_in")"
-	case "$_mode" in blacklist|whitelist) ;; *) json_err "模式仅支持 blacklist 或 whitelist"; exit 1 ;; esac
+csv_has_item() {
+	_csv="$1"
+	_item="$2"
+	[ -n "$_csv" ] && [ -n "$_item" ] || return 1
+	case ",$_csv," in
+	*",$_item,"*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
 
-	_b_ips="$(jq -r '(.bypass_ips // []) | join(",")' "$_in")"
-	_b_macs="$(jq -r '(.bypass_macs // []) | map(ascii_downcase) | join(",")' "$_in")"
-	_w_ips="$(jq -r '(.whitelist_ips // []) | join(",")' "$_in")"
-	_w_macs="$(jq -r '(.whitelist_macs // []) | map(ascii_downcase) | join(",")' "$_in")"
-	_cidrs="$(jq -r '(.custom_direct_cidrs // []) | join(",")' "$_in")"
+csv_add_item() {
+	_csv="$1"
+	_item="$2"
+	[ -n "$_item" ] || { printf '%s' "$_csv"; return 0; }
+	if csv_has_item "$_csv" "$_item"; then
+		printf '%s' "$_csv"
+	elif [ -z "$_csv" ]; then
+		printf '%s' "$_item"
+	else
+		printf '%s,%s' "$_csv" "$_item"
+	fi
+}
 
-	# 逐项校验 IPv4 / MAC / CIDR
-	for _x in $(printf '%s,%s' "$_b_ips" "$_w_ips" | tr ',' ' '); do
-		[ -n "$_x" ] || continue
-		printf '%s' "$_x" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || { json_err "设备 IP 格式无效: $_x"; exit 1; }
-	done
-	for _x in $(printf '%s,%s' "$_b_macs" "$_w_macs" | tr ',' ' '); do
-		[ -n "$_x" ] || continue
-		printf '%s' "$_x" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { json_err "设备 MAC 格式无效: $_x"; exit 1; }
-	done
-	for _x in $(printf '%s' "$_cidrs" | tr ',' ' '); do
-		[ -n "$_x" ] || continue
-		printf '%s' "$_x" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$' || { json_err "直连 CIDR 格式无效: $_x"; exit 1; }
-	done
+csv_remove_item() {
+	_csv="$1"
+	_item="$2"
+	[ -n "$_csv" ] || return 0
+	[ -n "$_item" ] || { printf '%s' "$_csv"; return 0; }
+	printf '%s\n' "$_csv" | tr ', ' '\n' | awk -v rm="$_item" '
+		$0 != "" && $0 != rm && !seen[$0]++ {
+			out = (out == "" ? $0 : out "," $0)
+		}
+		END { printf "%s", out }
+	'
+}
+
+# 4 步事务：写 /tmp -> nft -c 校验 -> .bak 备份与原子替换 -> 平滑重载 n1-tproxy（失败自动回滚）
+apply_tproxy_tx() {
+	_work="$1"
+	_enabled="$2"
+	_mode="$3"
+	_b_ips="$4"
+	_b_macs="$5"
+	_w_ips="$6"
+	_w_macs="$7"
+	_cidrs="$8"
+	_ok_msg="${9:-TPROXY 规则已通过 nft -c 预检并生效}"
 
 	_tport="$(header_val tproxy-port 7893)"
 	case "$_tport" in ''|*[!0-9]*) _tport=7893 ;; esac
@@ -827,7 +873,7 @@ cmd_proxy_save_tproxy() {
 	if ! nft -c -f "$_work/check.nft" >"$_work/nft.err" 2>&1; then
 		_err="$(tail -n 8 "$_work/nft.err" | redact_stream)"
 		json_err "nft -c 预检失败，拒绝生效: $_err"
-		exit 1
+		return 1
 	fi
 
 	# 第 3 步：写入 tproxy.conf 与配置感知版 setup-tproxy.sh（均留 .bak）
@@ -844,14 +890,14 @@ EOF
 	write_config_aware_tproxy_script "$_work/setup-tproxy.sh"
 	if ! sh -n "$_work/setup-tproxy.sh" 2>/dev/null; then
 		json_err "生成 setup-tproxy.sh 语法校验失败"
-		exit 1
+		return 1
 	fi
 
 	mkdir -p "$CONFIG_DIR"
-	atomic_replace_with_bak "$_work/tproxy.conf" "$TPROXY_CONF" 644 || { json_err "保存 tproxy.conf 失败"; exit 1; }
-	atomic_replace_with_bak "$_work/setup-tproxy.sh" "$TPROXY_SCRIPT" 755 || { rollback_from_bak "$TPROXY_CONF" || true; json_err "更新 setup-tproxy.sh 失败"; exit 1; }
+	atomic_replace_with_bak "$_work/tproxy.conf" "$TPROXY_CONF" 644 || { json_err "保存 tproxy.conf 失败"; return 1; }
+	atomic_replace_with_bak "$_work/setup-tproxy.sh" "$TPROXY_SCRIPT" 755 || { rollback_from_bak "$TPROXY_CONF" || true; json_err "更新 setup-tproxy.sh 失败"; return 1; }
 
-	# 第 4 步：应用并验证，失败回滚
+	# 第 4 步：应用并验证，失败自动回滚
 	if [ "$_enabled" = "0" ]; then
 		/etc/init.d/n1-tproxy stop >/dev/null 2>&1 || true
 		jq -cn '{ok:true, message:"透明转发已关闭并已保存配置"}'
@@ -859,7 +905,7 @@ EOF
 	fi
 
 	if /etc/init.d/n1-tproxy restart >/dev/null 2>&1 && nft_table_exists ip n1_tproxy; then
-		jq -cn '{ok:true, message:"TPROXY 规则已通过 nft -c 预检并生效"}'
+		jq -cn --arg msg "$_ok_msg" '{ok:true, message:$msg}'
 		return 0
 	fi
 
@@ -867,5 +913,308 @@ EOF
 	rollback_from_bak "$TPROXY_SCRIPT" || true
 	/etc/init.d/n1-tproxy restart >/dev/null 2>&1 || true
 	jq -cn '{ok:false, rolled_back:true, message:"n1-tproxy 应用失败，已自动回滚至上一版本"}'
-	exit 1
+	return 1
+}
+
+cmd_proxy_save_tproxy() {
+	_in="$(read_payload_to_file "$@")" || { json_err "无法读取 TPROXY 配置"; exit 1; }
+	_work="$(mktemp -d /tmp/n1-tpsave.XXXXXX 2>/dev/null)" || { rm -f "$_in"; json_err "无法创建临时目录"; exit 1; }
+	trap 'rm -f "$_in"; rm -rf "$_work"' EXIT
+
+	if ! jq -e 'type == "object"' "$_in" >/dev/null 2>&1; then
+		json_err "JSON 格式无效"
+		exit 2
+	fi
+
+	_enabled="$(jq -r 'if .enabled == false then "0" else "1" end' "$_in")"
+	_mode="$(jq -r '.mode // "blacklist"' "$_in")"
+	case "$_mode" in blacklist|whitelist) ;; *) json_err "模式仅支持 blacklist 或 whitelist"; exit 2 ;; esac
+
+	_b_ips="$(jq -r '(.bypass_ips // []) | join(",")' "$_in")"
+	_b_macs="$(jq -r '(.bypass_macs // []) | map(ascii_downcase) | join(",")' "$_in")"
+	_w_ips="$(jq -r '(.whitelist_ips // []) | join(",")' "$_in")"
+	_w_macs="$(jq -r '(.whitelist_macs // []) | map(ascii_downcase) | join(",")' "$_in")"
+	_cidrs="$(jq -r '(.custom_direct_cidrs // []) | join(",")' "$_in")"
+
+	# 逐项校验 IPv4 / MAC / CIDR
+	for _x in $(printf '%s,%s' "$_b_ips" "$_w_ips" | tr ',' ' '); do
+		[ -n "$_x" ] || continue
+		proxy_valid_ipv4 "$_x" || { json_err "设备 IP 格式无效: $_x"; exit 2; }
+	done
+	for _x in $(printf '%s,%s' "$_b_macs" "$_w_macs" | tr ',' ' '); do
+		[ -n "$_x" ] || continue
+		proxy_valid_mac "$_x" || { json_err "设备 MAC 格式无效: $_x"; exit 2; }
+	done
+	for _x in $(printf '%s' "$_cidrs" | tr ',' ' '); do
+		[ -n "$_x" ] || continue
+		printf '%s' "$_x" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$' || { json_err "直连 CIDR 格式无效: $_x"; exit 2; }
+	done
+
+	apply_tproxy_tx "$_work" "$_enabled" "$_mode" "$_b_ips" "$_b_macs" "$_w_ips" "$_w_macs" "$_cidrs" "TPROXY 规则已通过 nft -c 预检并生效" || exit 1
+}
+
+# 读取局域网设备列表（ip neigh br-lan + /etc/hosts + device-names.conf + tproxy 分流状态）
+cmd_proxy_devices() {
+	_enabled=false
+	nft_table_exists ip n1_tproxy && _enabled=true
+	_mode="blacklist"
+	_b_ips=""
+	_b_macs=""
+	_w_ips=""
+	_w_macs=""
+
+	if [ -r "$TPROXY_CONF" ]; then
+		# shellcheck disable=SC1090
+		. "$TPROXY_CONF" 2>/dev/null || true
+		[ "${TPROXY_ENABLED:-}" = "0" ] && _enabled=false
+		[ "${TPROXY_ENABLED:-}" = "1" ] && _enabled=true
+		[ -n "${TPROXY_MODE:-}" ] && _mode="$TPROXY_MODE"
+		_b_ips="$(printf '%s' "${TPROXY_BYPASS_IPS:-}" | tr ' ' ',')"
+		_b_macs="$(printf '%s' "${TPROXY_BYPASS_MACS:-}" | tr 'A-F ' 'a-f,')"
+		_w_ips="$(printf '%s' "${TPROXY_WHITELIST_IPS:-}" | tr ' ' ',')"
+		_w_macs="$(printf '%s' "${TPROXY_WHITELIST_MACS:-}" | tr 'A-F ' 'a-f,')"
+	fi
+
+	_nft_active=false
+	nft_table_exists ip n1_tproxy && _nft_active=true
+
+	_hosts_json='{}'
+	if [ -r /etc/hosts ]; then
+		_hosts_json="$(awk '
+			/^[[:space:]]*#/ || NF < 2 { next }
+			$1 ~ /^192\.168\.5\.[0-9]+$/ {
+				if (!seen[$1]++) printf "%s\t%s\n", $1, $2
+			}
+		' /etc/hosts 2>/dev/null | jq -Rn '
+			reduce (inputs | split("\t")) as $r ({};
+				if ($r | length) >= 2 then .[$r[0]] = $r[1] else . end
+			)
+		' 2>/dev/null || echo '{}')"
+	fi
+
+	_names_json='{}'
+	if [ -r "$DEVICE_NAMES_CONF" ]; then
+		_names_json="$(awk -F '\t' '
+			NF >= 2 && $1 != "" {
+				k = tolower($1)
+				v = $2
+				gsub(/\r/, "", v)
+				if (v != "") printf "%s\t%s\n", k, v
+			}
+		' "$DEVICE_NAMES_CONF" 2>/dev/null | jq -Rn '
+			reduce (inputs | split("\t")) as $r ({};
+				if ($r | length) >= 2 then .[$r[0]] = $r[1] else . end
+			)
+		' 2>/dev/null || echo '{}')"
+	fi
+
+	_to_arr() {
+		if [ -z "$1" ]; then
+			echo "[]"
+		else
+			printf '%s\n' "$1" | tr ', ' '\n' | sed '/^$/d' | jq -R . | jq -cs .
+		fi
+	}
+
+	_devs_json="$(ip neigh show dev br-lan 2>/dev/null | awk '
+		$1 ~ /^192\.168\.5\.([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/ &&
+		$2 == "lladdr" &&
+		$3 ~ /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/ {
+			st = $NF
+			if (st == "FAILED" || st == "INCOMPLETE") next
+			if (!seen[$1]++) {
+				split($1, o, ".")
+				printf "%03d\t%s\t%s\t%s\n", o[4] + 0, $1, tolower($3), st
+			}
+		}
+	' | sort -n -k1,1 | jq -Rn \
+		--arg mode "$_mode" \
+		--argjson hosts "$_hosts_json" \
+		--argjson names "$_names_json" \
+		--argjson b_ips "$(_to_arr "$_b_ips")" \
+		--argjson b_macs "$(_to_arr "$_b_macs")" \
+		--argjson w_ips "$(_to_arr "$_w_ips")" \
+		--argjson w_macs "$(_to_arr "$_w_macs")" \
+		'
+		[
+			inputs | split("\t") | select(length >= 4) |
+			.[1] as $ip | .[2] as $mac | .[3] as $state |
+			($hosts[$ip] // "") as $hostname |
+			($names[$mac] // $names[$ip] // "") as $remark |
+			(
+				if $mode == "whitelist" then
+					if ($w_ips | index($ip)) != null then {proxied:true, src:"whitelist_ip"}
+					elif ($w_macs | index($mac)) != null then {proxied:true, src:"whitelist_mac"}
+					else {proxied:false, src:"default"} end
+				else
+					if ($b_ips | index($ip)) != null then {proxied:false, src:"bypass_ip"}
+					elif ($b_macs | index($mac)) != null then {proxied:false, src:"bypass_mac"}
+					else {proxied:true, src:"default"} end
+				end
+			) as $st |
+			{
+				ip: $ip,
+				mac: $mac,
+				state: $state,
+				hostname: $hostname,
+				remark: $remark,
+				display_name: (if $remark != "" then $remark elif $hostname != "" then $hostname else "" end),
+				proxied: $st.proxied,
+				bypassed: ($st.proxied | not),
+				rule_source: $st.src
+			}
+		]
+		' 2>/dev/null || echo '[]')"
+
+	jq -cn \
+		--arg mode "$_mode" \
+		--argjson enabled "$_enabled" \
+		--argjson nft_active "$_nft_active" \
+		--argjson devices "$_devs_json" \
+		'{
+			ok: true,
+			mode: $mode,
+			tproxy_enabled: $enabled,
+			nft_active: $nft_active,
+			count: ($devices | length),
+			devices: $devices
+		}'
+}
+
+# 一键切换指定设备的透明代理分流状态（严格走 4 步事务）
+cmd_proxy_device_toggle() {
+	_in="$(read_payload_to_file "$@")" || { json_err "无法读取设备切换参数"; exit 2; }
+	_work="$(mktemp -d /tmp/n1-tpdev.XXXXXX 2>/dev/null)" || { rm -f "$_in"; json_err "无法创建临时目录"; exit 1; }
+	trap 'rm -f "$_in"; rm -rf "$_work"' EXIT
+
+	if ! jq -e 'type == "object"' "$_in" >/dev/null 2>&1; then
+		json_err "JSON 格式无效"
+		exit 2
+	fi
+
+	_ip="$(jq -r '.ip // ""' "$_in" | tr -d ' \r\n')"
+	_mac="$(jq -r '.mac // ""' "$_in" | tr -d ' \r\n' | tr 'A-F' 'a-f')"
+	_proxied="$(jq -r 'if has("proxied") then (.proxied | tostring) elif has("bypass") then ((.bypass | not) | tostring) else "" end' "$_in")"
+
+	if [ -z "$_ip" ] && [ -z "$_mac" ]; then
+		json_err "请至少提供设备 IP 或 MAC"
+		exit 2
+	fi
+	if [ -n "$_ip" ]; then
+		proxy_valid_ipv4 "$_ip" || { json_err "设备 IP 格式无效: $_ip"; exit 2; }
+	fi
+	if [ -n "$_mac" ]; then
+		proxy_valid_mac "$_mac" || { json_err "设备 MAC 格式无效: $_mac"; exit 2; }
+	fi
+	case "$_proxied" in
+	true|false) ;;
+	*) json_err "分流状态参数 proxied 必须为 true 或 false"; exit 2 ;;
+	esac
+
+	# 读取当前 tproxy.conf（若不存在则继承现网状态默认 blacklist）
+	_enabled="1"
+	nft_table_exists ip n1_tproxy || _enabled="0"
+	_mode="blacklist"
+	_b_ips=""
+	_b_macs=""
+	_w_ips=""
+	_w_macs=""
+	_cidrs=""
+	if [ -r "$TPROXY_CONF" ]; then
+		# shellcheck disable=SC1090
+		. "$TPROXY_CONF" 2>/dev/null || true
+		[ "${TPROXY_ENABLED:-}" = "0" ] && _enabled="0"
+		[ "${TPROXY_ENABLED:-}" = "1" ] && _enabled="1"
+		[ -n "${TPROXY_MODE:-}" ] && _mode="$TPROXY_MODE"
+		_b_ips="$(printf '%s' "${TPROXY_BYPASS_IPS:-}" | tr ' ' ',')"
+		_b_macs="$(printf '%s' "${TPROXY_BYPASS_MACS:-}" | tr 'A-F ' 'a-f,')"
+		_w_ips="$(printf '%s' "${TPROXY_WHITELIST_IPS:-}" | tr ' ' ',')"
+		_w_macs="$(printf '%s' "${TPROXY_WHITELIST_MACS:-}" | tr 'A-F ' 'a-f,')"
+		_cidrs="$(printf '%s' "${TPROXY_CUSTOM_DIRECT_CIDRS:-}" | tr ' ' ',')"
+	fi
+
+	_target_label="${_ip:-$_mac}"
+	if [ "$_mode" = "whitelist" ]; then
+		if [ "$_proxied" = "true" ]; then
+			if [ -n "$_ip" ]; then
+				_w_ips="$(csv_add_item "$_w_ips" "$_ip")"
+			else
+				_w_macs="$(csv_add_item "$_w_macs" "$_mac")"
+			fi
+			_ok_msg="设备 ${_target_label} 已切换为「走透明代理」（已通过 nft -c 校验并生效）"
+		else
+			[ -n "$_ip" ] && _w_ips="$(csv_remove_item "$_w_ips" "$_ip")"
+			[ -n "$_mac" ] && _w_macs="$(csv_remove_item "$_w_macs" "$_mac")"
+			_ok_msg="设备 ${_target_label} 已切换为「绕过直连」（已通过 nft -c 校验并生效）"
+		fi
+	else
+		if [ "$_proxied" = "false" ]; then
+			if [ -n "$_ip" ]; then
+				_b_ips="$(csv_add_item "$_b_ips" "$_ip")"
+			else
+				_b_macs="$(csv_add_item "$_b_macs" "$_mac")"
+			fi
+			_ok_msg="设备 ${_target_label} 已切换为「绕过直连」（已通过 nft -c 校验并生效）"
+		else
+			[ -n "$_ip" ] && _b_ips="$(csv_remove_item "$_b_ips" "$_ip")"
+			[ -n "$_mac" ] && _b_macs="$(csv_remove_item "$_b_macs" "$_mac")"
+			_ok_msg="设备 ${_target_label} 已切换为「走透明代理」（已通过 nft -c 校验并生效）"
+		fi
+	fi
+
+	apply_tproxy_tx "$_work" "$_enabled" "$_mode" "$_b_ips" "$_b_macs" "$_w_ips" "$_w_macs" "$_cidrs" "$_ok_msg" || exit 1
+}
+
+# 保存局域网设备备注名（持久化到 device-names.conf，不入 Git）
+cmd_proxy_device_rename() {
+	_in="$(read_payload_to_file "$@")" || { json_err "无法读取设备备注参数"; exit 2; }
+	_work="$(mktemp -d /tmp/n1-devname.XXXXXX 2>/dev/null)" || { rm -f "$_in"; json_err "无法创建临时目录"; exit 1; }
+	trap 'rm -f "$_in"; rm -rf "$_work"' EXIT
+
+	if ! jq -e 'type == "object"' "$_in" >/dev/null 2>&1; then
+		json_err "JSON 格式无效"
+		exit 2
+	fi
+
+	_mac="$(jq -r '.mac // ""' "$_in" | tr -d ' \r\n' | tr 'A-F' 'a-f')"
+	_ip="$(jq -r '.ip // ""' "$_in" | tr -d ' \r\n')"
+	_name="$(jq -r '.name // ""' "$_in" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+
+	if [ -z "$_mac" ] && [ -z "$_ip" ]; then
+		json_err "请至少提供设备 MAC 或 IP"
+		exit 2
+	fi
+	if [ -n "$_mac" ]; then
+		proxy_valid_mac "$_mac" || { json_err "设备 MAC 格式无效: $_mac"; exit 2; }
+	fi
+	if [ -n "$_ip" ]; then
+		proxy_valid_ipv4 "$_ip" || { json_err "设备 IP 格式无效: $_ip"; exit 2; }
+	fi
+	if ! proxy_valid_remark "$_name"; then
+		json_err "备注名包含非法字符或长度超过限制"
+		exit 2
+	fi
+
+	_key="${_mac:-$_ip}"
+	: >"$_work/device-names.conf"
+	if [ -r "$DEVICE_NAMES_CONF" ]; then
+		awk -F '\t' -v k="$_key" -v ip="$_ip" '
+			NF >= 2 && tolower($1) != k && (ip == "" || tolower($1) != ip) {
+				print tolower($1) "\t" $2
+			}
+		' "$DEVICE_NAMES_CONF" >"$_work/device-names.conf"
+	fi
+	if [ -n "$_name" ]; then
+		printf '%s\t%s\n' "$_key" "$_name" >>"$_work/device-names.conf"
+	fi
+
+	mkdir -p "$CONFIG_DIR"
+	if ! atomic_replace_with_bak "$_work/device-names.conf" "$DEVICE_NAMES_CONF" 644; then
+		json_err "保存设备备注失败"
+		exit 1
+	fi
+
+	jq -cn --arg key "$_key" --arg name "$_name" \
+		--arg msg "$([ -n "$_name" ] && echo "设备备注已保存" || echo "已清除设备备注")" \
+		'{ok:true, key:$key, name:$name, message:$msg}'
 }

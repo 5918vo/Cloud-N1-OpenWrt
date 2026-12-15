@@ -18,6 +18,102 @@ var SERVICES = [
 ];
 
 var STORAGE_KEY = 'n1_netstack_refresh_sec';
+var TREND_MAX_POINTS = 20;
+var SVG_NS = 'http://www.w3.org/2000/svg';
+
+function fmtRateKb(kbps) {
+	var v = Number(kbps) || 0;
+	if (v >= 1024) return (v / 1024).toFixed(2) + ' MB/s';
+	if (v >= 100) return v.toFixed(0) + ' KB/s';
+	return v.toFixed(1) + ' KB/s';
+}
+
+function fmtQps(qps) {
+	var v = Number(qps) || 0;
+	if (v >= 100) return v.toFixed(0) + ' q/s';
+	return v.toFixed(1) + ' q/s';
+}
+
+function buildSmoothPath(pts) {
+	if (!pts.length) return '';
+	if (pts.length === 1) return 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
+	var d = 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
+	for (var i = 1; i < pts.length; i++) {
+		var p0 = pts[i - 1];
+		var p1 = pts[i];
+		var cx = ((p0.x + p1.x) / 2).toFixed(1);
+		d += ' C ' + cx + ' ' + p0.y.toFixed(1) + ', ' + cx + ' ' + p1.y.toFixed(1) + ', ' + p1.x.toFixed(1) + ' ' + p1.y.toFixed(1);
+	}
+	return d;
+}
+
+function renderTrendSvg(svgEl, seriesList, maxVal, ariaLabel) {
+	while (svgEl.firstChild) svgEl.removeChild(svgEl.firstChild);
+	svgEl.setAttribute('aria-label', ariaLabel || '实时趋势折线图');
+
+	var W = 320;
+	var H = 84;
+	var padL = 4;
+	var padR = 6;
+	var padT = 8;
+	var padB = 6;
+	var plotW = W - padL - padR;
+	var plotH = H - padT - padB;
+	var baseY = padT + plotH;
+
+	// 3 horizontal dashed reference gridlines
+	[ 0, 0.5, 1 ].forEach(function(r) {
+		var y = (padT + plotH * r).toFixed(1);
+		var ln = document.createElementNS(SVG_NS, 'line');
+		ln.setAttribute('x1', String(padL));
+		ln.setAttribute('x2', String(W - padR));
+		ln.setAttribute('y1', y);
+		ln.setAttribute('y2', y);
+		ln.setAttribute('class', 'n1-trend-gridline');
+		svgEl.appendChild(ln);
+	});
+
+	var topScale = Math.max(maxVal || 0, 1);
+
+	seriesList.forEach(function(s) {
+		var vals = s.values || [];
+		if (!vals.length) return;
+		var pts = [];
+		var n = vals.length;
+		for (var i = 0; i < n; i++) {
+			var x = (n === 1) ? (padL + plotW) : (padL + (plotW * i) / (n - 1));
+			var ratio = Math.min(1, Math.max(0, (Number(vals[i]) || 0) / topScale));
+			var y = baseY - ratio * plotH;
+			pts.push({ x: x, y: y });
+		}
+		var lineD = buildSmoothPath(pts);
+
+		if (s.area && pts.length >= 2) {
+			var areaD = lineD
+				+ ' L ' + pts[pts.length - 1].x.toFixed(1) + ' ' + baseY.toFixed(1)
+				+ ' L ' + pts[0].x.toFixed(1) + ' ' + baseY.toFixed(1) + ' Z';
+			var area = document.createElementNS(SVG_NS, 'path');
+			area.setAttribute('d', areaD);
+			area.setAttribute('class', 'n1-trend-area ' + s.cls);
+			svgEl.appendChild(area);
+		}
+
+		if (pts.length >= 2) {
+			var path = document.createElementNS(SVG_NS, 'path');
+			path.setAttribute('d', lineD);
+			path.setAttribute('class', 'n1-trend-line ' + s.cls);
+			svgEl.appendChild(path);
+		}
+
+		var lastPt = pts[pts.length - 1];
+		var dot = document.createElementNS(SVG_NS, 'circle');
+		dot.setAttribute('cx', lastPt.x.toFixed(1));
+		dot.setAttribute('cy', lastPt.y.toFixed(1));
+		dot.setAttribute('r', '3');
+		dot.setAttribute('class', 'n1-trend-dot ' + s.cls);
+		svgEl.appendChild(dot);
+	});
+}
 
 function readRefreshPref() {
 	try {
@@ -92,13 +188,28 @@ function setProgressBar(bar, pct, cls) {
 
 return view.extend({
 	data: null,
+	wolData: null,
 	refs: {},
 	pollFn: null,
 	refreshSec: 10,
+	prevCounters: null,
+	trendHistory: [],
 
 	load: function() {
 		this.refreshSec = readRefreshPref();
-		return n1api.call('overview');
+		return Promise.all([
+			n1api.call('overview'),
+			n1api.call('wol-list')
+		]);
+	},
+
+	reloadWol: function() {
+		var self = this;
+		return n1api.call('wol-list').then(function(w) {
+			self.wolData = w;
+			self.renderWolList();
+			return w;
+		});
 	},
 
 	setupPoll: function(sec) {
@@ -125,7 +236,286 @@ return view.extend({
 			if (iconEl) iconEl.classList.remove('n1-spin');
 			self.data = data;
 			self.applyData();
+			if (showSpin) self.reloadWol();
 			return data;
+		});
+	},
+
+	recordTrendSample: function(data) {
+		if (!data || !data.ok) return;
+		var rx = Number(data.net_rx_bytes);
+		var tx = Number(data.net_tx_bytes);
+		var q = Number(data.dns_total_queries);
+		var tsMs = Number(data.ts_ms);
+		if (isNaN(rx) || isNaN(tx) || isNaN(q) || isNaN(tsMs) || tsMs <= 0) return;
+
+		if (this.prevCounters && tsMs > this.prevCounters.ts_ms) {
+			var dtSec = (tsMs - this.prevCounters.ts_ms) / 1000;
+			if (dtSec >= 0.25) {
+				var dRx = Math.max(0, rx - this.prevCounters.rx);
+				var dTx = Math.max(0, tx - this.prevCounters.tx);
+				var dQ = Math.max(0, q - this.prevCounters.q);
+				this.trendHistory.push({
+					rx: dRx / 1024 / dtSec,
+					tx: dTx / 1024 / dtSec,
+					qps: dQ / dtSec
+				});
+				if (this.trendHistory.length > TREND_MAX_POINTS)
+					this.trendHistory.shift();
+			}
+		}
+
+		this.prevCounters = { rx: rx, tx: tx, q: q, ts_ms: tsMs };
+		this.renderTrends();
+	},
+
+	renderTrends: function() {
+		if (!this.refs.bwSvg || !this.refs.qpsSvg) return;
+		var hist = this.trendHistory || [];
+		var n = hist.length;
+
+		if (n === 0) {
+			this.refs.bwRxVal.textContent = 'RX —';
+			this.refs.bwTxVal.textContent = 'TX —';
+			this.refs.bwFoot.textContent = '等待下一次刷新采样计算实时带宽（0/' + TREND_MAX_POINTS + ' 点）';
+			renderTrendSvg(this.refs.bwSvg, [], 1, 'LAN 实时带宽趋势图：正在采集首组基线样本');
+
+			this.refs.qpsVal.textContent = '— q/s';
+			this.refs.qpsFoot.textContent = '等待下一次刷新采样计算实时 QPS（0/' + TREND_MAX_POINTS + ' 点）';
+			renderTrendSvg(this.refs.qpsSvg, [], 1, 'DNS 实时 QPS 趋势图：正在采集首组基线样本');
+			return;
+		}
+
+		var rxVals = hist.map(function(p) { return p.rx; });
+		var txVals = hist.map(function(p) { return p.tx; });
+		var qpsVals = hist.map(function(p) { return p.qps; });
+		var last = hist[n - 1];
+
+		var bwPeak = 1;
+		for (var i = 0; i < n; i++) {
+			if (rxVals[i] > bwPeak) bwPeak = rxVals[i];
+			if (txVals[i] > bwPeak) bwPeak = txVals[i];
+		}
+		var qpsPeak = 1;
+		for (var j = 0; j < n; j++) {
+			if (qpsVals[j] > qpsPeak) qpsPeak = qpsVals[j];
+		}
+
+		this.refs.bwRxVal.textContent = 'RX ' + fmtRateKb(last.rx);
+		this.refs.bwTxVal.textContent = 'TX ' + fmtRateKb(last.tx);
+		this.refs.bwFoot.textContent = '峰值 ' + fmtRateKb(bwPeak) + ' · 最近 ' + n + '/' + TREND_MAX_POINTS + ' 采样点（零写盘）';
+		renderTrendSvg(
+			this.refs.bwSvg,
+			[
+				{ values: rxVals, cls: 'rx', area: true },
+				{ values: txVals, cls: 'tx', area: true }
+			],
+			bwPeak * 1.15,
+			'LAN br-lan 实时带宽：当前下行 ' + fmtRateKb(last.rx) + '，上行 ' + fmtRateKb(last.tx) + '，峰值 ' + fmtRateKb(bwPeak)
+		);
+
+		this.refs.qpsVal.textContent = fmtQps(last.qps);
+		this.refs.qpsFoot.textContent = '峰值 ' + fmtQps(qpsPeak) + ' · 最近 ' + n + '/' + TREND_MAX_POINTS + ' 采样点（mosdns）';
+		renderTrendSvg(
+			this.refs.qpsSvg,
+			[
+				{ values: qpsVals, cls: 'qps', area: true }
+			],
+			qpsPeak * 1.15,
+			'DNS 实时 QPS：当前 ' + fmtQps(last.qps) + '，峰值 ' + fmtQps(qpsPeak)
+		);
+	},
+
+	renderWolList: function() {
+		var self = this;
+		if (!this.refs.wolList) return;
+		this.refs.wolList.innerHTML = '';
+
+		var wd = this.wolData || {};
+		if (this.refs.wolMethodPill) {
+			if (wd.etherwake_available) {
+				this.refs.wolMethodPill.textContent = 'etherwake 就绪';
+				this.refs.wolMethodPill.className = 'n1-pill ok';
+			}
+			else if (wd.method === 'lua-udp-broadcast') {
+				this.refs.wolMethodPill.textContent = 'UDP:9 兜底模式';
+				this.refs.wolMethodPill.className = 'n1-pill info';
+			}
+			else {
+				this.refs.wolMethodPill.textContent = '未就绪';
+				this.refs.wolMethodPill.className = 'n1-pill warn';
+			}
+		}
+
+		var hosts = Array.isArray(wd.hosts) ? wd.hosts : [];
+		if (!hosts.length) {
+			this.refs.wolList.appendChild(n1api.emptyState({
+				icon: 'laptop',
+				title: '暂无已保存的 WOL 主机',
+				desc: '点击右上角「添加主机」登记 MAC 地址，即可一键远程唤醒局域网电脑。'
+			}));
+			return;
+		}
+
+		hosts.forEach(function(h) {
+			var st = String(h.arp_state || 'OFFLINE').toUpperCase();
+			var stPillCls = (st === 'REACHABLE' || st === 'DELAY') ? 'ok' : ((st === 'STALE') ? 'warn' : '');
+			var stLabel = (st === 'REACHABLE' || st === 'DELAY') ? 'ARP 在线' : ((st === 'STALE') ? '待机/缓存' : '离线');
+
+			var wakeBtn = E('button', {
+				'type': 'button',
+				'class': 'n1-btn n1-btn-primary n1-btn-sm has-icon',
+				'aria-label': '立即唤醒 ' + (h.name || h.mac),
+				'click': function() { self.handleWolWake(h, wakeBtn); }
+			}, [ n1api.icon('power', 13), '立即唤醒' ]);
+
+			var delBtn = E('button', {
+				'type': 'button',
+				'class': 'n1-btn n1-btn-danger-outline n1-btn-sm n1-btn-icon',
+				'aria-label': '删除 WOL 主机 ' + (h.name || h.mac),
+				'click': function() { self.handleWolDelete(h); }
+			}, [ n1api.icon('trash', 13) ]);
+
+			var metaParts = [ E('span', {}, h.mac || '—') ];
+			if (h.ip || h.arp_ip)
+				metaParts.push(E('span', {}, '· ' + (h.ip || h.arp_ip)));
+			if (h.iface)
+				metaParts.push(E('span', {}, '· ' + h.iface));
+
+			self.refs.wolList.appendChild(E('div', { 'class': 'n1-wol-row' }, [
+				E('div', { 'class': 'n1-wol-info' }, [
+					E('div', { 'class': 'n1-wol-name' }, [
+						n1api.icon('laptop', 15),
+						E('span', {}, h.name || '未命名主机'),
+						E('span', { 'class': 'n1-pill ' + stPillCls }, stLabel)
+					]),
+					E('div', { 'class': 'n1-wol-meta' }, metaParts)
+				]),
+				E('div', { 'class': 'n1-wol-actions' }, [ wakeBtn, delBtn ])
+			]));
+		});
+	},
+
+	handleWolWake: function(host, btnEl) {
+		var label = host.name || host.mac;
+		n1api.confirm(
+			'立即唤醒「' + label + '」？',
+			'将通过 ' + (host.iface || 'br-lan') + ' 向 MAC ' + host.mac + ' 发送 WOL 魔术包。目标主机需在 BIOS 与网卡设置中开启 Wake-on-LAN。',
+			'发送唤醒包',
+			'primary',
+			function() {
+				btnEl.disabled = true;
+				n1api.callJson('wol-wake', { mac: host.mac, iface: host.iface || 'br-lan' }).then(function(res) {
+					btnEl.disabled = false;
+					n1api.toast(res.message || (res.ok ? ('已向 ' + label + ' 发送 WOL 唤醒包') : '发送 WOL 失败'),
+						res.ok ? 'ok' : 'danger');
+				});
+			}
+		);
+	},
+
+	handleWolDelete: function(host) {
+		var self = this;
+		var label = host.name || host.mac;
+		n1api.confirm(
+			'删除 WOL 主机「' + label + '」？',
+			'仅从 N1 持久化唤醒列表移除该记录（' + host.mac + '），不会影响主机本身。',
+			'删除',
+			'danger',
+			function() {
+				n1api.callJson('wol-save', { action: 'delete', mac: host.mac }).then(function(res) {
+					n1api.toast(res.ok ? ('已删除 ' + label) : (res.message || '删除失败'), res.ok ? 'ok' : 'danger');
+					if (res.ok) self.reloadWol();
+				});
+			}
+		);
+	},
+
+	handleWolAddModal: function() {
+		var self = this;
+		var nameId = n1api.uid('wol-name');
+		var macId = n1api.uid('wol-mac');
+		var ipId = n1api.uid('wol-ip');
+		var errEl = E('div', { 'class': 'n1-field-error', 'style': 'display:none' }, '');
+
+		var nameInput = E('input', {
+			'id': nameId,
+			'type': 'text',
+			'class': 'n1-input',
+			'placeholder': '例如：书房台式机 (.19)',
+			'maxlength': '48'
+		});
+		var macInput = E('input', {
+			'id': macId,
+			'type': 'text',
+			'class': 'n1-input is-mono',
+			'placeholder': 'AA:BB:CC:DD:EE:FF',
+			'spellcheck': 'false'
+		});
+		var ipInput = E('input', {
+			'id': ipId,
+			'type': 'text',
+			'class': 'n1-input is-mono',
+			'placeholder': '可选，例如 192.168.5.19',
+			'spellcheck': 'false'
+		});
+
+		var saveBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-btn n1-btn-primary',
+			'click': function() {
+				var name = (nameInput.value || '').trim();
+				var mac = (macInput.value || '').trim();
+				var ip = (ipInput.value || '').trim();
+				if (!name) {
+					errEl.textContent = '请输入主机备注名称';
+					errEl.style.display = '';
+					nameInput.focus();
+					return;
+				}
+				if (!/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(mac)) {
+					errEl.textContent = 'MAC 地址格式无效，需为 XX:XX:XX:XX:XX:XX';
+					errEl.style.display = '';
+					macInput.focus();
+					return;
+				}
+				errEl.style.display = 'none';
+				saveBtn.disabled = true;
+				n1api.callJson('wol-save', {
+					action: 'add',
+					name: name,
+					mac: mac,
+					ip: ip,
+					iface: 'br-lan'
+				}).then(function(res) {
+					saveBtn.disabled = false;
+					if (!res.ok) {
+						errEl.textContent = res.message || '保存失败，请检查输入格式';
+						errEl.style.display = '';
+						return;
+					}
+					n1api.hideModal();
+					n1api.toast('已添加 WOL 主机：' + name, 'ok');
+					self.reloadWol();
+				});
+			}
+		}, '保存主机');
+
+		n1api.showModal({
+			title: '添加 WOL 唤醒主机',
+			body: [
+				E('div', { 'class': 'n1-form' }, [
+					n1api.formRow({ label: '主机名称', forId: nameId, control: nameInput }),
+					n1api.formRow({ label: 'MAC 地址', forId: macId, control: macInput, hint: '6 组十六进制冒号分隔，如 AA:BB:CC:DD:EE:FF' }),
+					n1api.formRow({ label: '局域网 IP（可选）', forId: ipId, control: ipInput })
+				]),
+				errEl
+			],
+			actions: [
+				E('button', { 'type': 'button', 'class': 'n1-btn', 'click': function() { n1api.hideModal(); } }, '取消'),
+				saveBtn
+			],
+			initialFocus: nameInput
 		});
 	},
 
@@ -314,6 +704,8 @@ return view.extend({
 
 		var events = Array.isArray(data.recent_events) ? data.recent_events : [];
 		this.refs.eventLog.textContent = events.length ? events.join('\n') : '暂无近期事件记录';
+
+		this.recordTrendSample(data);
 	},
 
 	handleRestartSvc: function(svc) {
@@ -396,10 +788,21 @@ return view.extend({
 		});
 	},
 
-	render: function(initialData) {
+	render: function(initial) {
 		var self = this;
-		this.data = initialData || {};
+		if (Array.isArray(initial)) {
+			this.data = initial[0] || {};
+			this.wolData = initial[1] || {};
+		}
+		else {
+			this.data = initial || {};
+			this.wolData = {};
+		}
 		this.refs = { cards: {}, topo: {} };
+		this.prevCounters = null;
+		this.trendHistory = [];
+
+		this.refs.doctorPanel = n1api.createDoctorPanel({ collapsible: true });
 
 		this.refs.errText = E('span', {}, '');
 		this.refs.errBox = E('div', { 'class': 'n1-alert bad', 'role': 'alert', 'style': 'display:none' }, [
@@ -606,6 +1009,75 @@ return view.extend({
 			return card;
 		}));
 
+		// ===== Layer 2.5: Realtime Trends (Pure SVG) + One-Click WOL =====
+		this.refs.bwRxVal = E('span', {}, 'RX —');
+		this.refs.bwTxVal = E('span', {}, 'TX —');
+		this.refs.bwFoot = E('span', {}, '');
+		this.refs.bwSvg = document.createElementNS(SVG_NS, 'svg');
+		this.refs.bwSvg.setAttribute('viewBox', '0 0 320 84');
+		this.refs.bwSvg.setAttribute('preserveAspectRatio', 'none');
+		this.refs.bwSvg.setAttribute('class', 'n1-trend-svg');
+		this.refs.bwSvg.setAttribute('role', 'img');
+		this.refs.bwSvg.setAttribute('aria-label', 'LAN 实时带宽趋势图');
+
+		this.refs.qpsVal = E('span', {}, '— q/s');
+		this.refs.qpsFoot = E('span', {}, '');
+		this.refs.qpsSvg = document.createElementNS(SVG_NS, 'svg');
+		this.refs.qpsSvg.setAttribute('viewBox', '0 0 320 84');
+		this.refs.qpsSvg.setAttribute('preserveAspectRatio', 'none');
+		this.refs.qpsSvg.setAttribute('class', 'n1-trend-svg');
+		this.refs.qpsSvg.setAttribute('role', 'img');
+		this.refs.qpsSvg.setAttribute('aria-label', 'DNS 实时 QPS 趋势图');
+
+		this.refs.wolMethodPill = E('span', { 'class': 'n1-pill' }, '载入中');
+		this.refs.wolList = E('div', { 'class': 'n1-wol-list' });
+
+		var midGrid = E('div', { 'class': 'n1-mid-grid' }, [
+			E('section', { 'class': 'n1-panel', 'aria-label': '实时带宽与 DNS QPS 趋势' }, [
+				E('div', { 'class': 'n1-panel-head' }, [
+					E('h3', {}, [ n1api.icon('chart', 16), '实时带宽与 DNS 趋势' ]),
+					E('span', { 'class': 'n1-muted' }, '内存环形缓冲 · 零写盘')
+				]),
+				E('div', { 'class': 'n1-trend-stack' }, [
+					E('div', { 'class': 'n1-trend-block' }, [
+						E('div', { 'class': 'n1-trend-head' }, [
+							E('span', { 'class': 'n1-trend-title' }, 'LAN 实时流量（br-lan）'),
+							E('div', { 'class': 'n1-trend-metrics' }, [
+								E('span', { 'class': 'n1-legend-item' }, [ E('span', { 'class': 'n1-legend-swatch rx', 'aria-hidden': 'true' }), this.refs.bwRxVal ]),
+								E('span', { 'class': 'n1-legend-item' }, [ E('span', { 'class': 'n1-legend-swatch tx', 'aria-hidden': 'true' }), this.refs.bwTxVal ])
+							])
+						]),
+						E('div', { 'class': 'n1-trend-svg-wrap' }, [ this.refs.bwSvg ]),
+						E('div', { 'class': 'n1-trend-foot' }, [ this.refs.bwFoot ])
+					]),
+					E('div', { 'class': 'n1-trend-block' }, [
+						E('div', { 'class': 'n1-trend-head' }, [
+							E('span', { 'class': 'n1-trend-title' }, 'DNS 实时查询速率（mosdns）'),
+							E('div', { 'class': 'n1-trend-metrics' }, [
+								E('span', { 'class': 'n1-legend-item' }, [ E('span', { 'class': 'n1-legend-swatch qps', 'aria-hidden': 'true' }), this.refs.qpsVal ])
+							])
+						]),
+						E('div', { 'class': 'n1-trend-svg-wrap' }, [ this.refs.qpsSvg ]),
+						E('div', { 'class': 'n1-trend-foot' }, [ this.refs.qpsFoot ])
+					])
+				])
+			]),
+			E('section', { 'class': 'n1-panel', 'aria-label': '远程唤醒 WOL' }, [
+				E('div', { 'class': 'n1-panel-head' }, [
+					E('h3', {}, [ n1api.icon('power', 16), '远程唤醒（WOL）' ]),
+					E('div', { 'class': 'n1-inline-row' }, [
+						this.refs.wolMethodPill,
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn n1-btn-sm has-icon',
+							'click': function() { self.handleWolAddModal(); }
+						}, [ n1api.icon('plus', 13), '添加主机' ])
+					])
+				]),
+				this.refs.wolList
+			])
+		]);
+
 		// ===== Layer 3: Dual-Column Live Situation Area =====
 		this.refs.topo.lan = makeHop('LAN', '192.168.5.x');
 		this.refs.topo.mosdns = makeHop('mosdns', ':53');
@@ -687,6 +1159,11 @@ return view.extend({
 					E('button', {
 						'type': 'button',
 						'class': 'n1-btn has-icon',
+						'click': function(ev) { self.refs.doctorPanel.run(ev.currentTarget); }
+					}, [ n1api.icon('stethoscope', 15), '一键全链路体检' ]),
+					E('button', {
+						'type': 'button',
+						'class': 'n1-btn has-icon',
 						'click': function(ev) { self.handleWatchdogRun(ev); }
 					}, [ n1api.icon('shield', 15), '运行自检' ]),
 					E('button', {
@@ -697,6 +1174,7 @@ return view.extend({
 				]
 			}),
 			this.refs.errBox,
+			this.refs.doctorPanel.el,
 			kpiGrid,
 			E('section', { 'aria-label': '核心服务矩阵' }, [
 				E('div', { 'class': 'n1-section-head' }, [
@@ -705,10 +1183,12 @@ return view.extend({
 				]),
 				svcGrid
 			]),
+			midGrid,
 			bottomGrid
 		]);
 
 		this.applyData();
+		this.renderWolList();
 		this.setupPoll(this.refreshSec);
 		return node;
 	},

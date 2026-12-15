@@ -16,22 +16,200 @@ function delayMeta(d) {
 
 return view.extend({
 	data: null,
+	devicesData: null,
 	selectedGroup: null,
 	refs: {},
 
 	load: function() {
-		return n1api.call('proxy-info');
+		return Promise.all([
+			n1api.call('proxy-info'),
+			n1api.call('proxy-devices')
+		]);
 	},
 
 	reloadData: function(showSpin) {
 		var self = this;
 		var iconEl = this.refs.refreshIcon;
 		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
-		return n1api.call('proxy-info').then(function(d) {
+		return Promise.all([
+			n1api.call('proxy-info'),
+			n1api.call('proxy-devices')
+		]).then(function(res) {
 			if (iconEl) iconEl.classList.remove('n1-spin');
-			self.data = d;
+			self.data = res[0] || {};
+			self.devicesData = res[1] || {};
 			self.populate();
+			self.renderDevices();
+			return res[0];
+		});
+	},
+
+	reloadDevices: function(btnEl) {
+		var self = this;
+		if (btnEl) btnEl.disabled = true;
+		return n1api.call('proxy-devices').then(function(d) {
+			if (btnEl) btnEl.disabled = false;
+			self.devicesData = d || {};
+			self.renderDevices();
 			return d;
+		});
+	},
+
+	renderDevices: function() {
+		var self = this;
+		if (!this.refs.devTbody) return;
+		this.refs.devTbody.innerHTML = '';
+
+		var dd = this.devicesData || {};
+		var list = Array.isArray(dd.devices) ? dd.devices : [];
+		var q = this.refs.devSearch ? (this.refs.devSearch.value || '').trim().toLowerCase() : '';
+		if (this.refs.devSearchClear)
+			this.refs.devSearchClear.style.display = q ? '' : 'none';
+
+		var modeLabel = (dd.mode === 'whitelist') ? '白名单模式（仅选中设备代理）' : '黑名单模式（默认全屋代理）';
+		if (this.refs.devCountPill)
+			this.refs.devCountPill.textContent = '在线/已知 ' + list.length + ' 台';
+		if (this.refs.devModeMeta)
+			this.refs.devModeMeta.textContent = modeLabel;
+
+		var filtered = list.filter(function(dev) {
+			if (!q) return true;
+			var hay = [ dev.remark, dev.hostname, dev.ip, dev.mac, dev.state ].join(' ').toLowerCase();
+			return hay.indexOf(q) !== -1;
+		});
+
+		if (!filtered.length) {
+			this.refs.devTbody.appendChild(E('tr', {}, [
+				E('td', { 'colspan': '5' }, [
+					n1api.emptyState({
+						icon: 'laptop',
+						title: q ? ('未找到匹配「' + q + '」的局域网设备') : '暂未发现局域网 ARP 邻接设备',
+						desc: q ? '尝试清空搜索词，或点击「刷新设备」重新扫描 br-lan。' : '当 192.168.5.0/24 设备经过 N1 旁路由通信后将自动出现在此列表。'
+					})
+				])
+			]));
+			return;
+		}
+
+		filtered.forEach(function(dev) {
+			var st = String(dev.state || '').toUpperCase();
+			var stCls = (st === 'REACHABLE' || st === 'DELAY') ? 'ok' : ((st === 'STALE' || st === 'PROBE') ? 'warn' : '');
+
+			var primaryName = dev.remark || dev.hostname || '未命名设备';
+			var subHost = (dev.remark && dev.hostname && dev.remark !== dev.hostname)
+				? E('span', { 'class': 'n1-muted n1-mono' }, dev.hostname)
+				: document.createTextNode('');
+
+			var editBtn = E('button', {
+				'type': 'button',
+				'class': 'n1-btn n1-btn-ghost n1-btn-sm n1-btn-icon',
+				'aria-label': '编辑设备 ' + dev.ip + ' 的备注名',
+				'title': '编辑备注',
+				'click': function() { self.handleRenameDevice(dev); }
+			}, [ n1api.icon('edit', 14) ]);
+
+			var sw = n1api.makeSwitch({
+				initial: !!dev.proxied,
+				onLabel: '走透明代理',
+				offLabel: '绕过直连',
+				ariaLabel: '设备 ' + (dev.display_name || dev.ip) + ' 透明代理开关',
+				onToggle: function(wantProxy, setState, btnEl) {
+					btnEl.disabled = true;
+					n1api.callJson('proxy-device-toggle', {
+						ip: dev.ip,
+						mac: dev.mac,
+						proxied: !!wantProxy
+					}).then(function(res) {
+						btnEl.disabled = false;
+						if (!res.ok) {
+							setState(!wantProxy);
+							n1api.toast(res.message || '切换设备分流状态失败', 'danger');
+							return;
+						}
+						setState(wantProxy);
+						n1api.toast(res.message || ('已切换 ' + dev.ip + ' 分流状态'), 'ok');
+						self.reloadData(false);
+					});
+				}
+			});
+
+			self.refs.devTbody.appendChild(E('tr', {}, [
+				E('td', {}, [
+					E('div', { 'class': 'n1-dev-name-cell' }, [
+						E('div', { 'class': 'n1-dev-name-stack' }, [
+							E('span', { 'class': dev.display_name ? 'n1-dev-primary' : 'n1-muted' }, primaryName),
+							subHost
+						]),
+						editBtn
+					])
+				]),
+				E('td', { 'class': 'n1-mono' }, dev.ip || '—'),
+				E('td', { 'class': 'n1-mono' }, dev.mac || '—'),
+				E('td', {}, [
+					E('span', { 'class': 'n1-pill ' + stCls }, st || 'UNKNOWN')
+				]),
+				E('td', {}, [ sw.el ])
+			]));
+		});
+	},
+
+	handleRenameDevice: function(dev) {
+		var self = this;
+		var inputId = n1api.uid('dev-rename');
+		var errEl = E('div', { 'class': 'n1-field-error', 'style': 'display:none' }, '');
+		var input = E('input', {
+			'id': inputId,
+			'type': 'text',
+			'class': 'n1-input',
+			'value': dev.remark || '',
+			'placeholder': '例如：客厅 Apple TV / 三楼电脑（留空清除备注）',
+			'maxlength': '48'
+		});
+
+		var saveBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-btn n1-btn-primary',
+			'click': function() {
+				var nm = (input.value || '').trim();
+				saveBtn.disabled = true;
+				errEl.style.display = 'none';
+				n1api.callJson('proxy-device-rename', {
+					mac: dev.mac || '',
+					ip: dev.ip || '',
+					name: nm
+				}).then(function(res) {
+					saveBtn.disabled = false;
+					if (!res.ok) {
+						errEl.textContent = res.message || '保存备注失败';
+						errEl.style.display = '';
+						return;
+					}
+					n1api.hideModal();
+					n1api.toast(res.message || '设备备注已更新', 'ok');
+					self.reloadDevices();
+				});
+			}
+		}, '保存备注');
+
+		input.addEventListener('keydown', function(ev) {
+			if (ev.key === 'Enter') {
+				ev.preventDefault();
+				saveBtn.click();
+			}
+		});
+
+		n1api.showModal({
+			title: '编辑设备备注',
+			body: [
+				E('div', { 'class': 'n1-muted n1-mono' }, 'IP：' + (dev.ip || '—') + ' · MAC：' + (dev.mac || '—')),
+				n1api.formRow({ label: '设备备注名', forId: inputId, control: input, hint: '持久化保存在 N1 本地配置目录，不进入 Git 仓库。' }),
+				errEl
+			],
+			actions: [
+				E('button', { 'type': 'button', 'class': 'n1-btn', 'click': function() { n1api.hideModal(); } }, '取消'),
+				saveBtn
+			],
+			initialFocus: input
 		});
 	},
 
@@ -336,9 +514,16 @@ return view.extend({
 		);
 	},
 
-	render: function(initialData) {
+	render: function(initial) {
 		var self = this;
-		this.data = initialData || {};
+		if (Array.isArray(initial)) {
+			this.data = initial[0] || {};
+			this.devicesData = initial[1] || {};
+		}
+		else {
+			this.data = initial || {};
+			this.devicesData = {};
+		}
 		this.refs = {};
 
 		var ids = {
@@ -404,6 +589,26 @@ return view.extend({
 		this.refs.tpEnabled = E('input', { 'type': 'checkbox' });
 		this.refs.tpBadge = E('span', { 'class': 'n1-pill' }, '—');
 		this.refs.tpChinaCount = E('span', { 'class': 'n1-muted n1-num' }, '');
+		this.refs.devCountPill = E('span', { 'class': 'n1-pill info' }, '载入中');
+		this.refs.devModeMeta = E('span', { 'class': 'n1-muted' }, '');
+		this.refs.devSearch = E('input', {
+			'type': 'text',
+			'class': 'n1-input',
+			'aria-label': '搜索局域网设备',
+			'placeholder': '搜索备注 / IP / MAC…',
+			'input': function() { self.renderDevices(); }
+		});
+		this.refs.devSearchClear = E('button', {
+			'type': 'button',
+			'class': 'n1-btn n1-btn-ghost n1-btn-sm',
+			'style': 'display:none',
+			'click': function() {
+				self.refs.devSearch.value = '';
+				self.renderDevices();
+				self.refs.devSearch.focus();
+			}
+		}, '清空');
+		this.refs.devTbody = E('tbody', {});
 		this.refs.tpMode = E('select', {
 			'id': ids.tpMode,
 			'class': 'n1-select n1-select-auto',
@@ -577,6 +782,38 @@ return view.extend({
 					]),
 					E('div', { 'class': 'n1-inline-row' }, [ this.refs.tpBadge, this.refs.tpChinaCount ])
 				]),
+				E('div', { 'class': 'n1-dev-card', 'aria-label': '局域网设备分流表' }, [
+					E('div', { 'class': 'n1-dev-toolbar' }, [
+						E('div', { 'class': 'n1-inline-row' }, [
+							E('strong', { 'class': 'n1-subcard-title' }, '局域网设备一键分流（br-lan）'),
+							this.refs.devCountPill,
+							this.refs.devModeMeta
+						]),
+						E('div', { 'class': 'n1-dev-search' }, [
+							this.refs.devSearch,
+							this.refs.devSearchClear,
+							E('button', {
+								'type': 'button',
+								'class': 'n1-btn n1-btn-sm has-icon',
+								'click': function(ev) { self.reloadDevices(ev.currentTarget); }
+							}, [ n1api.icon('refresh', 13), '刷新设备' ])
+						])
+					]),
+					E('div', { 'class': 'n1-table-wrap' }, [
+						E('table', { 'class': 'n1-table' }, [
+							E('thead', {}, [
+								E('tr', {}, [
+									E('th', {}, '设备备注 / 主机名'),
+									E('th', {}, 'IPv4 地址'),
+									E('th', {}, 'MAC 地址'),
+									E('th', {}, 'ARP 状态'),
+									E('th', {}, '透明代理分流')
+								])
+							]),
+							this.refs.devTbody
+						])
+					])
+				]),
 				E('div', { 'class': 'n1-form' }, [
 					n1api.formRow({
 						label: '透明转发开关',
@@ -602,6 +839,7 @@ return view.extend({
 		]);
 
 		this.populate();
+		this.renderDevices();
 		return node;
 	},
 

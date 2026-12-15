@@ -399,8 +399,28 @@ cmd_overview() {
 
 	_owrt="$(. /etc/openwrt_release 2>/dev/null && printf '%s' "${DISTRIB_RELEASE:-unknown}")"
 
+	# 只读瞬时计数器（用于前端内存环形缓冲计算实时带宽与 DNS QPS，零 eMMC 写入）
+	_rx_bytes=0
+	_tx_bytes=0
+	if [ -r /sys/class/net/br-lan/statistics/rx_bytes ]; then
+		_rx_bytes="$(tr -cd '0-9' < /sys/class/net/br-lan/statistics/rx_bytes 2>/dev/null)"
+		[ -n "$_rx_bytes" ] || _rx_bytes=0
+	fi
+	if [ -r /sys/class/net/br-lan/statistics/tx_bytes ]; then
+		_tx_bytes="$(tr -cd '0-9' < /sys/class/net/br-lan/statistics/tx_bytes 2>/dev/null)"
+		[ -n "$_tx_bytes" ] || _tx_bytes=0
+	fi
+	_dns_total_q="$(printf '%s' "$_dns_m" | jq -r '.query_total // 0' 2>/dev/null || echo 0)"
+	case "$_dns_total_q" in ''|*[!0-9]*) _dns_total_q=0 ;; esac
+	_ts_ms="$(now_ms)"
+	case "$_ts_ms" in ''|*[!0-9]*) _ts_ms=0 ;; esac
+
 	jq -cn \
 		--arg ts "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+		--argjson ts_ms "$_ts_ms" \
+		--argjson net_rx_bytes "$_rx_bytes" \
+		--argjson net_tx_bytes "$_tx_bytes" \
+		--argjson dns_total_queries "$_dns_total_q" \
 		--arg openwrt "$_owrt" \
 		--argjson mosdns "$_s_mosdns" \
 		--argjson mihomo "$_s_mihomo" \
@@ -440,6 +460,10 @@ cmd_overview() {
 		{
 			ok: true,
 			ts: $ts,
+			ts_ms: $ts_ms,
+			net_rx_bytes: $net_rx_bytes,
+			net_tx_bytes: $net_tx_bytes,
+			dns_total_queries: $dns_total_queries,
 			openwrt: $openwrt,
 			running_count: $run_cnt,
 			total_count: 6,

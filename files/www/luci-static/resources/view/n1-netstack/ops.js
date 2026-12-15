@@ -298,6 +298,7 @@ return view.extend({
 		};
 
 		this.refs.refreshIcon = n1api.icon('refresh', 15);
+		this.refs.doctorPanel = n1api.createDoctorPanel({ collapsible: false });
 		this.refs.wdEnabled = E('input', { 'type': 'checkbox' });
 		this.refs.wdInterval = E('input', { 'id': ids.wdInt, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '1', 'max': '60' });
 		this.refs.wdFail = E('input', { 'id': ids.wdFail, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '1', 'max': '10' });
@@ -386,7 +387,7 @@ return view.extend({
 			n1api.pageHeader({
 				icon: 'terminal',
 				title: '运维与日志',
-				subtitle: '调整 Watchdog 守护策略、可视化编辑 Cron 定时任务、检索 7 源脱敏日志并导出配置快照。',
+				subtitle: '一键执行全链路体检、调整 Watchdog 守护策略、可视化编辑 Cron 定时任务、检索 7 源脱敏日志并导出配置快照。',
 				actions: [
 					E('button', {
 						'type': 'button',
@@ -398,6 +399,8 @@ return view.extend({
 					}, [ this.refs.refreshIcon, '刷新全部' ])
 				]
 			}),
+
+			this.refs.doctorPanel.el,
 
 			E('section', { 'class': 'n1-section', 'aria-label': 'Watchdog 守护自愈参数' }, [
 				E('div', { 'class': 'n1-section-header' }, [
