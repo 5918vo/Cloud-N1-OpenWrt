@@ -8,20 +8,10 @@
  * 1:1 监控台视觉布局：顶栏分段导航 + 操作栏 + 5 列 KPI + 3x2 服务矩阵 + 双曲线趋势图 & WOL 卡片
  */
 
-var CSS_VER = '20261214c';
 var STORAGE_KEY = 'n1_netstack_refresh_sec';
 var TREND_MAX_POINTS = 20;
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var REFRESH_STEPS = [ 5, 10, 30, 0 ];
-
-var NAV_TABS = [
-	{ id: 'overview', label: '总览与自启' },
-	{ id: 'dns',      label: 'DNS 与分流' },
-	{ id: 'proxy',    label: '代理与透明转发' },
-	{ id: 'magpie',   label: 'Magpie 网关' },
-	{ id: 'tunnel',   label: '隧道与组网' },
-	{ id: 'ops',      label: '运维与日志' }
-];
 
 var SERVICES = [
 	{ id: 'mosdns',      title: 'mosdns',      desc: 'DNS 分流与双缓存',   tab: 'dns',    icon: 'svc-mosdns' },
@@ -32,78 +22,12 @@ var SERVICES = [
 	{ id: 'tailscale',   title: 'tailscale',   desc: 'Tailscale 远程组网', tab: 'tunnel', icon: 'svc-mesh' }
 ];
 
-var OV_ICON_SVGS = {
-	router:
-		'<rect x="3" y="14" width="18" height="6" rx="2"/>' +
-		'<path d="M6.5 17h.01M10 17h.01M15 17h2"/>' +
-		'<path d="M16 14V7"/>' +
-		'<path d="M13 6.5a4.5 4.5 0 0 1 6 0"/>' +
-		'<path d="M10.8 4.2a7.5 7.5 0 0 1 10.4 0"/>',
-	'check-circle':
-		'<circle cx="12" cy="12" r="9"/>' +
-		'<path d="M8.5 12.2l2.3 2.3 4.7-4.8"/>',
-	'svc-mosdns':
-		'<path d="M6.5 18h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 8.5 3.8 3.8 0 0 0 6.5 18z"/>' +
-		'<text x="12" y="15.1" text-anchor="middle" font-size="5.6" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui, sans-serif">DNS</text>',
-	'svc-mihomo':
-		'<path d="M5 10V5.5L8.5 8h7L19 5.5V10a7 7 0 0 1-14 0z"/>' +
-		'<circle cx="9.5" cy="12.5" r="0.9" fill="currentColor" stroke="none"/>' +
-		'<circle cx="14.5" cy="12.5" r="0.9" fill="currentColor" stroke="none"/>' +
-		'<path d="M10.5 15.2c1 .7 2 .7 3 0"/>',
-	'svc-tproxy':
-		'<path d="M12 3l2.1 6.4L20.5 12l-6.4 2.6L12 21l-2.1-6.4L3.5 12l6.4-2.6L12 3z"/>',
-	'svc-magpie':
-		'<rect x="6" y="6" width="12" height="12" rx="2.5"/>' +
-		'<path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>' +
-		'<text x="12" y="14.1" text-anchor="middle" font-size="6.4" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui, sans-serif">AI</text>',
-	'svc-cloud':
-		'<path d="M17.5 18H8.5a5.5 5.5 0 1 1 5.2-7.3h1.3A3.7 3.7 0 1 1 17.5 18z"/>',
-	'svc-mesh':
-		'<circle cx="12" cy="5.5" r="2.2"/>' +
-		'<circle cx="6" cy="17.5" r="2.2"/>' +
-		'<circle cx="18" cy="17.5" r="2.2"/>' +
-		'<path d="M10.8 7.4L7.2 15.6M13.2 7.4l3.6 8.2M8.2 17.5h7.6"/>',
-	gauge:
-		'<path d="M4.6 16.5a8.5 8.5 0 1 1 14.8 0"/>' +
-		'<path d="M12 13l3.2-3.2"/>' +
-		'<circle cx="12" cy="13.5" r="1.2" fill="currentColor" stroke="none"/>',
-	monitor:
-		'<rect x="3" y="4.5" width="18" height="12" rx="2"/>' +
-		'<path d="M8.5 20h7M12 16.5V20"/>'
-};
-
 function ovIcon(name, size) {
-	var px = size || 16;
-	var inner = OV_ICON_SVGS[name];
-	if (!inner) return n1api.icon(name, px);
-	var svg = document.createElementNS(SVG_NS, 'svg');
-	svg.setAttribute('viewBox', '0 0 24 24');
-	svg.setAttribute('width', String(px));
-	svg.setAttribute('height', String(px));
-	svg.setAttribute('aria-hidden', 'true');
-	svg.setAttribute('focusable', 'false');
-	svg.innerHTML = inner;
-
-	var span = document.createElement('span');
-	span.className = 'n1-icon';
-	span.style.fontSize = px + 'px';
-	span.setAttribute('aria-hidden', 'true');
-	span.appendChild(svg);
-	return span;
-}
-
-function overviewCssLink() {
-	var baseHref = (typeof L !== 'undefined' && typeof L.resource === 'function')
-		? L.resource('n1-netstack/dashboard.css')
-		: '/luci-static/resources/n1-netstack/dashboard.css';
-	var href = baseHref + (baseHref.indexOf('?') === -1 ? ('?v=' + CSS_VER) : ('&v=' + CSS_VER));
-	return E('link', { 'rel': 'stylesheet', 'href': href });
+	return n1api.ovIcon(name, size);
 }
 
 function tabHref(sub) {
-	if (typeof L !== 'undefined' && typeof L.url === 'function')
-		return L.url('admin/services/n1-netstack/' + sub);
-	return '/cgi-bin/luci/admin/services/n1-netstack/' + sub;
+	return n1api.tabHref(sub);
 }
 
 function readRefreshPref() {
@@ -297,40 +221,7 @@ function setOvProgressBar(bar, pct) {
 }
 
 function makePillSwitch(opts) {
-	opts = opts || {};
-	var checked = !!opts.initial;
-	var labelEl = E('span', { 'class': 'n1-ov-pill-sw-label' }, '');
-	var knobEl = E('span', { 'class': 'n1-ov-pill-sw-knob', 'aria-hidden': 'true' });
-
-	var btn = E('button', {
-		'type': 'button',
-		'role': 'switch',
-		'aria-checked': checked ? 'true' : 'false',
-		'class': 'n1-ov-pill-sw ' + (opts.kindClass || 'is-run')
-	}, [ labelEl, knobEl ]);
-
-	var setChecked = function(next) {
-		checked = !!next;
-		var txt = checked ? (opts.onLabel || '已开启') : (opts.offLabel || '已关闭');
-		btn.setAttribute('aria-checked', checked ? 'true' : 'false');
-		labelEl.textContent = txt;
-		if (opts.ariaLabel)
-			btn.setAttribute('aria-label', opts.ariaLabel + '：' + txt);
-	};
-
-	btn.addEventListener('click', function() {
-		if (btn.disabled) return;
-		if (typeof opts.onToggle === 'function')
-			opts.onToggle(!checked, setChecked, btn);
-	});
-
-	setChecked(checked);
-
-	return {
-		el: btn,
-		setChecked: setChecked,
-		isChecked: function() { return checked; }
-	};
+	return n1api.makePillSwitch(opts);
 }
 
 function makeHop(title, initSub) {
@@ -1172,13 +1063,7 @@ return view.extend({
 			this.refs.errText
 		]);
 
-		// ===== 1. Top Integrated Console Bar =====
-		this.refs.brandStatusText = E('span', {}, '在线');
-		this.refs.brandStatus = E('span', { 'class': 'n1-ov-brand-status' }, [
-			E('span', { 'class': 'n1-ov-status-dot', 'aria-hidden': 'true' }),
-			this.refs.brandStatusText
-		]);
-
+		// ===== 1. Top Integrated Console Bar (Shared across all 6 Tabs) =====
 		this.refs.refreshPillText = E('span', {}, fmtRefreshLabel(this.refreshSec));
 		this.refs.refreshPillBtn = E('button', {
 			'type': 'button',
@@ -1190,30 +1075,17 @@ return view.extend({
 
 		this.refs.uptimePill = E('span', { 'class': 'n1-ov-meta-pill', 'aria-label': '路由器运行时长' }, '运行 —');
 
-		var topBar = E('header', { 'class': 'n1-ov-topbar' }, [
-			E('div', { 'class': 'n1-ov-topbar-inner' }, [
-				E('div', { 'class': 'n1-ov-brand' }, [
-					E('span', { 'class': 'n1-ov-brand-icon', 'aria-hidden': 'true' }, [ ovIcon('router', 24) ]),
-					E('div', { 'class': 'n1-ov-brand-text' }, [
-						E('h1', { 'class': 'n1-ov-brand-title' }, 'N1 旁路由实时监控台'),
-						this.refs.brandStatus
-					])
-				]),
-				E('nav', { 'class': 'n1-ov-nav', 'aria-label': 'N1 旁路由功能导航' }, NAV_TABS.map(function(t) {
-					var isCur = (t.id === 'overview');
-					var attrs = {
-						'class': 'n1-ov-nav-item' + (isCur ? ' is-active' : ''),
-						'href': tabHref(t.id)
-					};
-					if (isCur) attrs['aria-current'] = 'page';
-					return E('a', attrs, t.label);
-				})),
-				E('div', { 'class': 'n1-ov-topbar-right' }, [
-					this.refs.refreshPillBtn,
-					this.refs.uptimePill
-				])
-			])
-		]);
+		var shellHeader = n1api.renderShellHeader('overview', {
+			statusLevel: 'ok',
+			statusText: '在线',
+			rightPills: [
+				this.refs.refreshPillBtn,
+				this.refs.uptimePill
+			]
+		});
+		this.refs.brandStatus = shellHeader.brandStatus;
+		this.refs.brandStatusText = shellHeader.brandStatusText;
+		var topBar = shellHeader.el;
 
 		// ===== 2. Subtitle & Action Bar =====
 		this.refs.svcStateBadge = E('span', { 'class': 'n1-ov-badge ok' }, '服务状态正常');
@@ -1609,7 +1481,7 @@ return view.extend({
 		]);
 
 		var node = E('div', { 'class': 'cbi-map n1-app n1-ov-app' }, [
-			overviewCssLink(),
+			n1api.dashboardCss(),
 			topBar,
 			E('div', { 'class': 'n1-ov-body' }, [
 				actionBar,

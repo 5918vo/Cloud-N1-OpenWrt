@@ -4,6 +4,8 @@
 
 /*
  * Tab 4: Magpie 模型网关
+ * 统一浅色监控台风格：共享顶栏 + 副标题操作栏 + 双药丸服务控制卡 + 4 列紧凑指标卡 +
+ * 3 入口 API & 控制台端点 + Web Key 按需管理 + Gateway Key 表格 + 运行参数 + 升级回滚。
  * 严格脱敏：常规 magpie-info 绝不回显 .web-key、.gateway-key 或已有 Gateway Key 明文；
  * Web Key 仅在管理员主动点击「复制登录链接」或「更换 Web Key」时按需返回并在可访问弹窗中一键复制。
  */
@@ -23,9 +25,12 @@ return view.extend({
 	reloadData: function(showSpin) {
 		var self = this;
 		var iconEl = this.refs.refreshIcon;
+		var topIconEl = this.refs.shellHeader && this.refs.shellHeader.refreshIcon;
 		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
+		if (showSpin && topIconEl) topIconEl.classList.add('n1-spin');
 		return n1api.call('magpie-info').then(function(d) {
 			if (iconEl) iconEl.classList.remove('n1-spin');
+			if (topIconEl) topIconEl.classList.remove('n1-spin');
 			self.data = d;
 			self.populate();
 			return d;
@@ -35,6 +40,12 @@ return view.extend({
 	populate: function() {
 		var d = this.data || {};
 		if (!d.ok) {
+			if (this.refs.shellHeader)
+				this.refs.shellHeader.setStatus('bad', '连接异常');
+			if (this.refs.svcStateBadge) {
+				this.refs.svcStateBadge.className = 'n1-ov-badge bad';
+				this.refs.svcStateBadge.textContent = '数据读取失败';
+			}
 			n1api.toast('无法加载 Magpie 状态：' + (d.message || '请检查服务运行状态并重试'), 'danger');
 			return;
 		}
@@ -43,27 +54,51 @@ return view.extend({
 		var bun = d.bun || {};
 		var ep = d.endpoints || {};
 		var cfg = d.config || {};
+		var keys = Array.isArray(d.keys) ? d.keys : [];
+		var isUp = !!svc.running;
+		var verStr = d.version ? ('v' + String(d.version).replace(/^v/, '')) : 'unknown';
 
-		this.refs.runSw.setRunning(!!svc.running);
-		this.refs.modMeta.textContent = '版本 ' + (d.version || 'unknown')
-			+ ' · PID ' + (svc.pid || '—')
-			+ (svc.running ? (' · 内存 ' + n1api.fmtKb(svc.rss_kb)) : '')
-			+ ' · 开机自启：' + (svc.enabled ? '开' : '关');
+		if (this.refs.shellHeader) {
+			this.refs.shellHeader.setStatus(isUp ? 'ok' : 'bad', isUp ? '在线' : '网关离线');
+			this.refs.shellHeader.setMetaPill('Magpie ' + verStr);
+		}
+		if (this.refs.svcStateBadge) {
+			this.refs.svcStateBadge.className = 'n1-ov-badge ' + (isUp ? (d.gateway_ok ? 'ok' : 'warn') : 'bad');
+			this.refs.svcStateBadge.textContent = isUp ? (d.gateway_ok ? '网关与控制台正常' : '服务在线 · 3425 探测中') : 'magpie 已停止';
+		}
 
-		this.refs.svcBadge.textContent = svc.running ? '在线' : '离线';
-		this.refs.svcBadge.className = svc.running ? 'n1-pill ok' : 'n1-pill bad';
-		this.refs.svcMeta.textContent = '版本：' + (d.version || 'unknown')
-			+ ' · PID：' + (svc.pid || '—')
-			+ ' · 内存：' + (svc.running ? n1api.fmtKb(svc.rss_kb) : '—');
-		this.refs.svcPorts.textContent = '监听端口：' + ((svc.ports && svc.ports.length) ? svc.ports.join(', ') : '—')
-			+ ' · 开机自启：' + (svc.enabled ? '开' : '关');
+		this.refs.svcStrip.update(svc, '版本 ' + verStr
+			+ ' · Bun ' + (bun.installed ? ('v' + bun.version) : '未安装')
+			+ ' · 备份 ' + (d.prev_exists ? ('可用' + (d.prev_version ? (' ' + d.prev_version) : '')) : '无'));
 
-		this.refs.gwBadge.textContent = d.gateway_ok ? ('3425 就绪（' + (d.model_count || 0) + ' 模型）') : '3425 未就绪';
-		this.refs.gwBadge.className = d.gateway_ok ? 'n1-pill ok' : 'n1-pill warn';
-		this.refs.webBadge.textContent = d.web_ok ? '3430 控制台在线' : '3430 控制台离线';
-		this.refs.webBadge.className = d.web_ok ? 'n1-pill ok' : 'n1-pill warn';
-		this.refs.bunMeta.textContent = 'Bun 运行时：' + (bun.installed ? ('v' + bun.version) : '未安装')
-			+ ' · 上一版备份（magpie.prev）：' + (d.prev_exists ? ('可用' + (d.prev_version ? (' · ' + d.prev_version) : '')) : '无');
+		// KPI 1: Version & Runtime
+		this.refs.kpiVerBadge.textContent = bun.installed ? ('Bun v' + bun.version) : '无 Bun';
+		this.refs.kpiVerBadge.className = 'n1-ov-badge ' + (bun.installed ? 'ok' : 'warn');
+		this.refs.kpiVerHero.textContent = verStr;
+		this.refs.kpiVerMeta1.textContent = '支持 OpenAI / Anthropic / Gemini 协议';
+		this.refs.kpiVerMeta2.textContent = '上一版备份：' + (d.prev_exists ? ('magpie.prev 可回滚' + (d.prev_version ? (' (' + d.prev_version + ')') : '')) : '暂无');
+
+		// KPI 2: 3425 API Gateway
+		this.refs.kpiGwBadge.textContent = d.gateway_ok ? ((cfg.gateway_port || 3425) + ' 就绪') : ((cfg.gateway_port || 3425) + ' 未就绪');
+		this.refs.kpiGwBadge.className = 'n1-ov-badge ' + (d.gateway_ok ? 'ok' : 'warn');
+		this.refs.kpiGwHero.textContent = (d.model_count || 0) + ' 模型';
+		this.refs.kpiGwMeta1.textContent = '出网代理：' + (cfg.proxy_enabled !== false ? (cfg.proxy_url || '127.0.0.1:7890') : '直连');
+		this.refs.kpiGwMeta2.textContent = '内网 / 公网 / Tailscale 三入口可达';
+
+		// KPI 3: 3430 Web Console & Web Key
+		this.refs.kpiWebBadge.textContent = d.web_ok ? ((cfg.web_port || 3430) + ' 在线') : ((cfg.web_port || 3430) + ' 离线');
+		this.refs.kpiWebBadge.className = 'n1-ov-badge ' + (d.web_ok ? 'ok' : 'warn');
+		this.refs.kpiWebHero.textContent = d.web_key_configured ? 'Web Key 就绪' : '未配置 Key';
+		this.refs.kpiWebMeta1.textContent = d.web_key_updated_at ? ('更新于 ' + d.web_key_updated_at) : '默认隐藏明文，按需签发';
+		this.refs.kpiWebMeta2.textContent = '公网无密钥访问一律返回 401';
+
+		// KPI 4: Gateway Keys
+		var enabledKeys = keys.filter(function(k) { return k.state === 'enabled'; }).length;
+		this.refs.kpiKeyBadge.textContent = '脱敏托管';
+		this.refs.kpiKeyBadge.className = 'n1-ov-badge info';
+		this.refs.kpiKeyHero.textContent = keys.length + ' 个密钥';
+		this.refs.kpiKeyMeta1.textContent = '启用 ' + enabledKeys + ' 个 · 已有明文永不回显';
+		this.refs.kpiKeyMeta2.textContent = '新建密钥仅在确认弹窗展示一次';
 
 		this.refs.epLan.textContent = ep.lan || '—';
 		this.refs.epPub.textContent = ep.public || '—';
@@ -74,7 +109,7 @@ return view.extend({
 		this.refs.webEpTs.textContent = ep.web_console_tailscale || '—';
 
 		this.refs.webKeyBadge.textContent = d.web_key_configured ? '已配置（默认隐藏）' : '未配置';
-		this.refs.webKeyBadge.className = d.web_key_configured ? 'n1-pill ok' : 'n1-pill warn';
+		this.refs.webKeyBadge.className = d.web_key_configured ? 'n1-ov-badge ok' : 'n1-ov-badge warn';
 		this.refs.webKeyUpdated.textContent = d.web_key_updated_at ? ('更新于 ' + d.web_key_updated_at) : '';
 
 		this.refs.gwPort.value = cfg.gateway_port || 3425;
@@ -87,8 +122,10 @@ return view.extend({
 
 		this.refs.rollbackBtn.disabled = !d.prev_exists;
 		this.refs.updRunningBadge.style.display = d.update_running ? '' : 'none';
+		if (this.refs.topUpdBadge)
+			this.refs.topUpdBadge.style.display = d.update_running ? '' : 'none';
 
-		this.renderKeys(d.keys || []);
+		this.renderKeys(keys);
 	},
 
 	showWebKeyModal: function(title, notice, res) {
@@ -307,7 +344,7 @@ return view.extend({
 			self.refs.keysTbody.appendChild(E('tr', {}, [
 				E('td', { 'style': 'font-weight:600' }, k.name || '—'),
 				E('td', { 'class': 'n1-mono n1-muted' }, k.id || '—'),
-				E('td', {}, E('span', { 'class': (k.state === 'enabled') ? 'n1-pill ok' : 'n1-pill warn' }, k.state || '—')),
+				E('td', {}, E('span', { 'class': (k.state === 'enabled') ? 'n1-ov-badge ok' : 'n1-ov-badge warn' }, k.state || '—')),
 				E('td', { 'class': 'n1-mono' }, k.access || 'full'),
 				E('td', { 'class': 'n1-mono' }, k.models || 'all'),
 				E('td', { 'class': 'n1-mono' }, k.accounts || 'all'),
@@ -440,16 +477,16 @@ return view.extend({
 			btn.disabled = false;
 			self.refs.verCheckResult.innerHTML = '';
 			if (!res.ok) {
-				self.refs.verCheckResult.appendChild(E('span', { 'class': 'n1-pill bad' }, '检查失败'));
+				self.refs.verCheckResult.appendChild(E('span', { 'class': 'n1-ov-badge bad' }, '检查失败'));
 				self.refs.verCheckResult.appendChild(document.createTextNode(' ' + (res.message || '请确认代理出网正常后重试')));
 				return;
 			}
 			if (res.update_available) {
-				self.refs.verCheckResult.appendChild(E('span', { 'class': 'n1-pill warn' }, '发现新版本'));
+				self.refs.verCheckResult.appendChild(E('span', { 'class': 'n1-ov-badge warn' }, '发现新版本'));
 				self.refs.verCheckResult.appendChild(document.createTextNode(' 当前 ' + res.current_version + ' → 最新 ' + res.latest_version));
 			}
 			else {
-				self.refs.verCheckResult.appendChild(E('span', { 'class': 'n1-pill ok' }, '已是最新'));
+				self.refs.verCheckResult.appendChild(E('span', { 'class': 'n1-ov-badge ok' }, '已是最新'));
 				self.refs.verCheckResult.appendChild(document.createTextNode(' 当前版本 ' + res.current_version));
 			}
 		});
@@ -510,20 +547,103 @@ return view.extend({
 			newKeyErr: n1api.uid('mg-newkey-err')
 		};
 
-		this.refs.refreshIcon = n1api.icon('refresh', 15);
-		this.refs.runSw = n1api.runningSwitch('magpie', {
-			prefix: 'magpie',
-			initial: false,
+		this.refs.shellHeader = n1api.renderShellHeader('magpie', {
+			statusLevel: 'ok',
+			statusText: '在线',
+			refreshText: '刷新状态',
+			metaPillText: 'Magpie :3425',
+			onRefresh: function() { self.reloadData(true); }
+		});
+
+		this.refs.svcStateBadge = E('span', { 'class': 'n1-ov-badge ok' }, '网关运行中');
+		this.refs.topUpdBadge = E('span', { 'class': 'n1-ov-badge warn', 'style': 'display:none' }, '后台更新中');
+		this.refs.refreshIcon = n1api.icon('refresh', 14);
+
+		var actionBar = E('div', { 'class': 'n1-ov-actionbar' }, [
+			E('div', { 'class': 'n1-ov-subtitle-wrap' }, [
+				E('p', { 'class': 'n1-ov-subtitle' }, '管理 3425 统一模型 API 端点、3430 Web 控制台访问密钥、Gateway Key 与版本升级回滚'),
+				this.refs.svcStateBadge,
+				this.refs.topUpdBadge
+			]),
+			E('div', { 'class': 'n1-ov-actions' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn',
+					'click': function() { self.reloadData(true); }
+				}, [ this.refs.refreshIcon, '刷新状态' ]),
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn',
+					'click': function(ev) { self.handleCheckUpdate(ev); }
+				}, [ n1api.icon('search', 14), '检查新版本' ]),
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn n1-ov-btn-primary',
+					'click': function(ev) { self.handleTriggerUpdate(ev); }
+				}, [ n1api.icon('download', 14), '立即更新' ])
+			])
+		]);
+
+		this.refs.svcStrip = n1api.makeServiceStrip('magpie', {
 			onChanged: function() { self.reloadData(false); }
 		});
-		this.refs.modMeta = E('span', { 'class': 'n1-mod-meta' }, '');
+		this.refs.svcStrip.el.classList.add('is-single');
 
-		this.refs.svcBadge = E('span', { 'class': 'n1-pill' }, '—');
-		this.refs.svcMeta = E('div', { 'class': 'n1-mono n1-text-secondary' }, '');
-		this.refs.svcPorts = E('div', { 'class': 'n1-muted n1-mono' }, '');
-		this.refs.gwBadge = E('span', { 'class': 'n1-pill' }, '—');
-		this.refs.webBadge = E('span', { 'class': 'n1-pill' }, '—');
-		this.refs.bunMeta = E('div', { 'class': 'n1-muted n1-mono' }, '');
+		// 4-Column Compact KPI Strip
+		this.refs.kpiVerBadge = E('span', { 'class': 'n1-ov-badge ok' }, 'Bun —');
+		this.refs.kpiVerHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '—');
+		this.refs.kpiVerMeta1 = E('div', {}, '多协议模型网关');
+		this.refs.kpiVerMeta2 = E('div', {}, '备份 —');
+
+		this.refs.kpiGwBadge = E('span', { 'class': 'n1-ov-badge ok' }, '3425 就绪');
+		this.refs.kpiGwHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '— 模型');
+		this.refs.kpiGwMeta1 = E('div', {}, '出网代理 —');
+		this.refs.kpiGwMeta2 = E('div', {}, '三入口可达');
+
+		this.refs.kpiWebBadge = E('span', { 'class': 'n1-ov-badge ok' }, '3430 在线');
+		this.refs.kpiWebHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '—');
+		this.refs.kpiWebMeta1 = E('div', {}, '更新于 —');
+		this.refs.kpiWebMeta2 = E('div', {}, '无密钥返回 401');
+
+		this.refs.kpiKeyBadge = E('span', { 'class': 'n1-ov-badge info' }, '脱敏托管');
+		this.refs.kpiKeyHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '— 个密钥');
+		this.refs.kpiKeyMeta1 = E('div', {}, '启用 —');
+		this.refs.kpiKeyMeta2 = E('div', {}, '仅创建时展示一次');
+
+		var kpiGrid = E('section', { 'class': 'n1-ov-kpi-grid-4', 'aria-label': 'Magpie 网关核心指标' }, [
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.ovIcon('svc-magpie', 15), '网关版本' ]),
+					this.refs.kpiVerBadge
+				]),
+				this.refs.kpiVerHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiVerMeta1, this.refs.kpiVerMeta2 ])
+			]),
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('sparkles', 15), 'API 网关' ]),
+					this.refs.kpiGwBadge
+				]),
+				this.refs.kpiGwHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiGwMeta1, this.refs.kpiGwMeta2 ])
+			]),
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.ovIcon('monitor', 15), 'Web 控制台' ]),
+					this.refs.kpiWebBadge
+				]),
+				this.refs.kpiWebHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiWebMeta1, this.refs.kpiWebMeta2 ])
+			]),
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('key', 15), 'Gateway Keys' ]),
+					this.refs.kpiKeyBadge
+				]),
+				this.refs.kpiKeyHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiKeyMeta1, this.refs.kpiKeyMeta2 ])
+			])
+		]);
 
 		this.refs.epLan = E('span', { 'class': 'n1-endpoint-val' }, '—');
 		this.refs.epPub = E('span', { 'class': 'n1-endpoint-val' }, '—');
@@ -532,7 +652,7 @@ return view.extend({
 		this.refs.webEpPub = E('span', { 'class': 'n1-endpoint-val' }, '—');
 		this.refs.webEpLan = E('span', { 'class': 'n1-endpoint-val' }, '—');
 		this.refs.webEpTs = E('span', { 'class': 'n1-endpoint-val' }, '—');
-		this.refs.webKeyBadge = E('span', { 'class': 'n1-pill' }, '—');
+		this.refs.webKeyBadge = E('span', { 'class': 'n1-ov-badge' }, '—');
 		this.refs.webKeyUpdated = E('span', { 'class': 'n1-muted n1-num' }, '');
 
 		this.refs.customKeyErr = E('div', { 'id': ids.customWkErr, 'class': 'n1-field-error', 'style': 'display:none' }, '');
@@ -589,12 +709,12 @@ return view.extend({
 		this.refs.newKeyRo = E('input', { 'type': 'checkbox' });
 
 		this.refs.verCheckResult = E('div', { 'class': 'n1-muted n1-inline-row', 'aria-live': 'polite' }, '');
-		this.refs.updRunningBadge = E('span', { 'class': 'n1-pill warn', 'style': 'display:none' }, '后台更新中');
+		this.refs.updRunningBadge = E('span', { 'class': 'n1-ov-badge warn', 'style': 'display:none' }, '后台更新中');
 		this.refs.rollbackBtn = E('button', {
 			'type': 'button',
 			'class': 'n1-btn n1-btn-danger-outline has-icon',
 			'click': function(ev) { self.handleRollback(ev); }
-		}, [ n1api.icon('restart', 15), '回滚上一版本' ]);
+		}, [ n1api.icon('restart', 14), '回滚上一版本' ]);
 
 		function endpointRow(label, valEl) {
 			return E('div', { 'class': 'n1-endpoint-row' }, [
@@ -609,216 +729,201 @@ return view.extend({
 			]);
 		}
 
-		var node = E('div', { 'class': 'cbi-map n1-app' }, [
+		var node = E('div', { 'class': 'cbi-map n1-app n1-ov-app' }, [
 			n1api.dashboardCss(),
-			n1api.pageHeader({
-				icon: 'sparkles',
-				title: 'Magpie 模型网关',
-				subtitle: '管理 3425 统一模型 API 端点、3430 Web 控制台访问密钥、Gateway Key 与版本升级回滚。',
-				actions: [
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn has-icon',
-						'click': function() { self.reloadData(true); }
-					}, [ this.refs.refreshIcon, '刷新状态' ])
-				]
-			}),
+			this.refs.shellHeader.el,
+			E('div', { 'class': 'n1-ov-body' }, [
+				actionBar,
+				this.refs.svcStrip.el,
+				kpiGrid,
 
-			E('div', { 'class': 'n1-mod-bar' }, [
-				E('div', { 'class': 'n1-mod-bar-left' }, [
-					this.refs.runSw.el,
-					this.refs.modMeta
-				])
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': '运行状态与接入端点' }, [
-				E('div', { 'class': 'n1-grid-2' }, [
-					E('div', { 'class': 'n1-subcard' }, [
-						E('div', { 'class': 'n1-subcard-head' }, [
-							E('span', { 'class': 'n1-subcard-title' }, '运行状态与运行时'),
-							this.refs.svcBadge
-						]),
-						this.refs.svcMeta,
-						this.refs.svcPorts,
-						E('div', { 'class': 'n1-inline-row', 'style': 'margin-top:4px' }, [
-							this.refs.gwBadge,
-							this.refs.webBadge
-						]),
-						this.refs.bunMeta
+				E('section', { 'class': 'n1-section', 'aria-label': 'API 与 Web 控制台接入端点' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.icon('sparkles', 16), '三入口接入地址（3425 API & 3430 控制台）' ]),
+							E('p', { 'class': 'n1-section-desc' }, '一键复制内网 LAN、公网 Cloudflare Tunnel 或 Tailscale 接入地址。')
+						])
 					]),
-					E('div', { 'class': 'n1-subcard' }, [
-						E('div', { 'class': 'n1-subcard-head' }, [
-							E('span', { 'class': 'n1-subcard-title' }, 'API 接入端点（3425）')
+					E('div', { 'class': 'n1-grid-2' }, [
+						E('div', { 'class': 'n1-subcard' }, [
+							E('div', { 'class': 'n1-subcard-head' }, [
+								E('span', { 'class': 'n1-subcard-title' }, 'API 接入端点（3425）'),
+								E('span', { 'class': 'n1-ov-badge info' }, 'OpenAI / Claude / Gemini')
+							]),
+							E('div', { 'class': 'n1-endpoint-list' }, [
+								endpointRow('内网 OpenAI 端点', this.refs.epLan),
+								endpointRow('公网接入端点', this.refs.epPub),
+								endpointRow('Tailscale 端点', this.refs.epTs)
+							])
 						]),
-						E('div', { 'class': 'n1-endpoint-list' }, [
-							endpointRow('内网 OpenAI 端点', this.refs.epLan),
-							endpointRow('公网接入端点', this.refs.epPub),
-							endpointRow('Tailscale 端点', this.refs.epTs)
+						E('div', { 'class': 'n1-subcard' }, [
+							E('div', { 'class': 'n1-subcard-head' }, [
+								E('span', { 'class': 'n1-subcard-title' }, 'Web 控制台入口（3430）'),
+								E('span', { 'class': 'n1-ov-badge ok' }, '需 Web Key')
+							]),
+							E('div', { 'class': 'n1-endpoint-list' }, [
+								endpointRow('公网控制台（Cloudflare）', this.refs.webEpPub),
+								endpointRow('内网控制台（LAN）', this.refs.webEpLan),
+								endpointRow('Tailscale 控制台', this.refs.webEpTs)
+							])
 						])
 					])
-				])
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': 'Web 控制台与 Web Key 管理' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, 'Web 控制台与 Web Key（3430）'),
-						E('p', { 'class': 'n1-section-desc' },
-							'常规刷新不传输 .web-key 明文；仅在主动点击复制链接或更换密钥时按需签发，公网无 Key 访问一律返回 401。')
-					]),
-					E('div', { 'class': 'n1-inline-row' }, [
-						this.refs.webKeyBadge,
-						this.refs.webKeyUpdated
-					])
 				]),
-				E('div', { 'class': 'n1-subcard' }, [
-					E('div', { 'class': 'n1-endpoint-list' }, [
-						endpointRow('公网控制台（Cloudflare）', this.refs.webEpPub),
-						endpointRow('内网控制台（LAN）', this.refs.webEpLan),
-						endpointRow('Tailscale 控制台', this.refs.webEpTs)
+
+				E('section', { 'class': 'n1-section', 'aria-label': 'Web Key 管理' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.icon('key', 16), 'Web 控制台密钥管理（Web Key）' ]),
+							E('p', { 'class': 'n1-section-desc' },
+								'常规刷新不传输 .web-key 明文；仅在主动点击复制链接或更换密钥时按需签发，公网无 Key 访问一律返回 401。')
+						]),
+						E('div', { 'class': 'n1-inline-row' }, [
+							this.refs.webKeyBadge,
+							this.refs.webKeyUpdated
+						])
+					]),
+					E('div', { 'class': 'n1-actions', 'style': 'padding-block-start:0' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn n1-btn-primary has-icon',
+							'click': function(ev) { self.handleRotateWebKeyRandom(ev); }
+						}, [ n1api.icon('key', 14), '随机更换 Web Key' ]),
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn has-icon',
+							'click': function(ev) { self.handleRevealLoginLink('public', ev); }
+						}, [ n1api.icon('copy', 14), '复制公网登录链接' ]),
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn has-icon',
+							'click': function(ev) { self.handleRevealLoginLink('lan', ev); }
+						}, [ n1api.icon('copy', 14), '复制内网登录链接' ]),
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn has-icon',
+							'click': function(ev) { self.handleOpenWithKey(ev); }
+						}, [ n1api.icon('external', 14), '弹窗查看 / 打开' ])
+					]),
+					n1api.formRow({
+						label: '自定义更换 Web Key',
+						forId: ids.customWk,
+						control: [
+							E('div', { 'class': 'n1-inline-row' }, [
+								this.refs.customWebKey,
+								customToggleBtn,
+								E('button', {
+									'type': 'button',
+									'class': 'n1-btn has-icon',
+									'click': function(ev) { self.handleRotateWebKeyCustom(ev); }
+								}, [ n1api.icon('save', 14), '应用自定义密钥' ])
+							]),
+							this.refs.customKeyErr
+						],
+						hint: '长度 16–128 位，支持字母、数字、下划线（_）与短横线（-）。'
+					})
+				]),
+
+				E('section', { 'class': 'n1-section', 'aria-label': 'Gateway Key 管理' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.icon('shield', 16), 'Gateway Key 管理' ]),
+							E('p', { 'class': 'n1-section-desc' }, '已有密钥永不回显明文；新创建的密钥仅在弹窗中显示一次。')
+						])
+					]),
+					E('div', { 'class': 'n1-table-wrap' }, [
+						E('table', { 'class': 'n1-table' }, [
+							E('thead', {}, [
+								E('tr', {}, [
+									E('th', {}, '名称'),
+									E('th', {}, 'ID'),
+									E('th', {}, '状态'),
+									E('th', {}, '权限'),
+									E('th', {}, '模型范围'),
+									E('th', {}, '账号范围'),
+									E('th', {}, '操作')
+								])
+							]),
+							this.refs.keysTbody
+						])
+					]),
+					n1api.formRow({
+						label: '新建 Gateway Key',
+						forId: ids.newKey,
+						control: [
+							E('div', { 'class': 'n1-inline-row' }, [
+								this.refs.newKeyName,
+								E('label', { 'class': 'n1-check-label' }, [ this.refs.newKeyRo, E('span', {}, '仅只读权限（配额与用量）') ]),
+								E('button', {
+									'type': 'button',
+									'class': 'n1-btn n1-btn-primary has-icon',
+									'click': function(ev) { self.handleAddKey(ev); }
+								}, [ n1api.icon('plus', 14), '新建密钥' ])
+							]),
+							this.refs.newKeyErr
+						]
+					})
+				]),
+
+				E('section', { 'class': 'n1-section', 'aria-label': '运行参数配置' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.icon('settings', 16), '运行参数配置' ]),
+							E('p', { 'class': 'n1-section-desc' }, '配置持久化至 env.conf，保存后自动校验并重启验证网关端口。')
+						])
+					]),
+					E('div', { 'class': 'n1-form' }, [
+						n1api.formRow({ label: '网关监听端口', forId: ids.gwPort, control: this.refs.gwPort }),
+						n1api.formRow({ label: 'Web 控制台端口', forId: ids.webPort, control: this.refs.webPort }),
+						n1api.formRow({ label: 'MAGPIE_PUBLIC_URL', forId: ids.pubUrl, control: this.refs.pubUrl }),
+						n1api.formRow({
+							label: '出网代理设置',
+							forId: ids.proxyUrl,
+							control: E('div', { 'class': 'n1-inline-row' }, [
+								E('label', { 'class': 'n1-check-label' }, [ this.refs.proxyEnabled, E('span', {}, '启用出网代理') ]),
+								this.refs.proxyUrl
+							])
+						}),
+						n1api.formRow({ label: 'NO_PROXY 列表', forId: ids.noProxy, control: this.refs.noProxy }),
+						n1api.formRow({
+							label: 'Bun 运行时',
+							control: E('label', { 'class': 'n1-check-label' }, [
+								this.refs.useBun,
+								E('span', {}, '启用预置 musl Bun 运行时（支持社区 Provider 插件）')
+							])
+						})
 					]),
 					E('div', { 'class': 'n1-actions' }, [
 						E('button', {
 							'type': 'button',
 							'class': 'n1-btn n1-btn-primary has-icon',
-							'click': function(ev) { self.handleRotateWebKeyRandom(ev); }
-						}, [ n1api.icon('key', 15), '随机更换 Web Key' ]),
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn has-icon',
-							'click': function(ev) { self.handleRevealLoginLink('public', ev); }
-						}, [ n1api.icon('copy', 15), '复制公网登录链接' ]),
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn has-icon',
-							'click': function(ev) { self.handleRevealLoginLink('lan', ev); }
-						}, [ n1api.icon('copy', 15), '复制内网登录链接' ]),
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn has-icon',
-							'click': function(ev) { self.handleOpenWithKey(ev); }
-						}, [ n1api.icon('external', 15), '弹窗查看 / 打开' ])
+							'click': function(ev) { self.handleSaveConfig(ev); }
+						}, [ n1api.icon('save', 14), '校验并保存参数' ])
 					])
 				]),
-				n1api.formRow({
-					label: '自定义更换 Web Key',
-					forId: ids.customWk,
-					control: [
-						E('div', { 'class': 'n1-inline-row' }, [
-							this.refs.customWebKey,
-							customToggleBtn,
-							E('button', {
-								'type': 'button',
-								'class': 'n1-btn has-icon',
-								'click': function(ev) { self.handleRotateWebKeyCustom(ev); }
-							}, [ n1api.icon('save', 15), '应用自定义密钥' ])
-						]),
-						this.refs.customKeyErr
-					],
-					hint: '长度 16–128 位，支持字母、数字、下划线（_）与短横线（-）。'
-				})
-			]),
 
-			E('section', { 'class': 'n1-section', 'aria-label': '运行参数配置' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, '运行参数配置'),
-						E('p', { 'class': 'n1-section-desc' }, '配置持久化至 env.conf，保存后自动校验并重启验证网关端口。')
-					])
-				]),
-				E('div', { 'class': 'n1-form' }, [
-					n1api.formRow({ label: '网关监听端口', forId: ids.gwPort, control: this.refs.gwPort }),
-					n1api.formRow({ label: 'Web 控制台端口', forId: ids.webPort, control: this.refs.webPort }),
-					n1api.formRow({ label: 'MAGPIE_PUBLIC_URL', forId: ids.pubUrl, control: this.refs.pubUrl }),
-					n1api.formRow({
-						label: '出网代理设置',
-						forId: ids.proxyUrl,
-						control: E('div', { 'class': 'n1-inline-row' }, [
-							E('label', { 'class': 'n1-check-label' }, [ this.refs.proxyEnabled, E('span', {}, '启用出网代理') ]),
-							this.refs.proxyUrl
-						])
-					}),
-					n1api.formRow({ label: 'NO_PROXY 列表', forId: ids.noProxy, control: this.refs.noProxy }),
-					n1api.formRow({
-						label: 'Bun 运行时',
-						control: E('label', { 'class': 'n1-check-label' }, [
-							this.refs.useBun,
-							E('span', {}, '启用预置 musl Bun 运行时（支持社区 Provider 插件）')
-						])
-					})
-				]),
-				E('div', { 'class': 'n1-actions' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn n1-btn-primary has-icon',
-						'click': function(ev) { self.handleSaveConfig(ev); }
-					}, [ n1api.icon('save', 15), '校验并保存参数' ])
-				])
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': 'Gateway Key 管理' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, 'Gateway Key 管理'),
-						E('p', { 'class': 'n1-section-desc' }, '已有密钥永不回显明文；新创建的密钥仅在弹窗中显示一次。')
-					])
-				]),
-				E('div', { 'class': 'n1-table-wrap' }, [
-					E('table', { 'class': 'n1-table' }, [
-						E('thead', {}, [
-							E('tr', {}, [
-								E('th', {}, '名称'),
-								E('th', {}, 'ID'),
-								E('th', {}, '状态'),
-								E('th', {}, '权限'),
-								E('th', {}, '模型范围'),
-								E('th', {}, '账号范围'),
-								E('th', {}, '操作')
-							])
+				E('section', { 'class': 'n1-section', 'aria-label': '版本运维与安全回滚' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.icon('download', 16), '版本升级与安全回滚' ]),
+							E('p', { 'class': 'n1-section-desc' }, '升级前自动保留上一版备份 magpie.prev，异常时支持一键回滚。')
 						]),
-						this.refs.keysTbody
-					])
-				]),
-				n1api.formRow({
-					label: '新建 Gateway Key',
-					forId: ids.newKey,
-					control: [
-						E('div', { 'class': 'n1-inline-row' }, [
-							this.refs.newKeyName,
-							E('label', { 'class': 'n1-check-label' }, [ this.refs.newKeyRo, E('span', {}, '仅只读权限（配额与用量）') ]),
-							E('button', {
-								'type': 'button',
-								'class': 'n1-btn n1-btn-primary has-icon',
-								'click': function(ev) { self.handleAddKey(ev); }
-							}, [ n1api.icon('plus', 15), '新建密钥' ])
-						]),
-						this.refs.newKeyErr
-					]
-				})
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': '版本运维与安全回滚' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, '版本升级与安全回滚'),
-						E('p', { 'class': 'n1-section-desc' }, '升级前自动保留上一版备份 magpie.prev，异常时支持一键回滚。')
+						this.refs.updRunningBadge
 					]),
-					this.refs.updRunningBadge
-				]),
-				E('div', { 'class': 'n1-actions' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn n1-btn-primary has-icon',
-						'click': function(ev) { self.handleTriggerUpdate(ev); }
-					}, [ n1api.icon('download', 15), '立即更新' ]),
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn has-icon',
-						'click': function(ev) { self.handleCheckUpdate(ev); }
-					}, [ n1api.icon('search', 15), '检查新版本' ]),
-					this.refs.rollbackBtn
-				]),
-				this.refs.verCheckResult
+					E('div', { 'class': 'n1-actions', 'style': 'padding-block-start:0' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn n1-btn-primary has-icon',
+							'click': function(ev) { self.handleTriggerUpdate(ev); }
+						}, [ n1api.icon('download', 14), '立即更新' ]),
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn has-icon',
+							'click': function(ev) { self.handleCheckUpdate(ev); }
+						}, [ n1api.icon('search', 14), '检查新版本' ]),
+						this.refs.rollbackBtn
+					]),
+					this.refs.verCheckResult
+				])
 			])
 		]);
 

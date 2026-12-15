@@ -4,6 +4,8 @@
 
 /*
  * Tab 3: 代理与透明转发（mihomo & n1-tproxy）
+ * 统一浅色监控台风格：共享顶栏 + 副标题操作栏 + 双服务控制卡 + 4 列紧凑指标卡 +
+ * 订阅管理 + 9095 策略组切节点测速 + mihomo 核心参数/header.yaml + 设备级 TPROXY 分流表。
  * 严格脱敏：订阅 URL 只写不回显；.api-secret 仅在后端使用，前端永不接触。
  */
 
@@ -30,12 +32,15 @@ return view.extend({
 	reloadData: function(showSpin) {
 		var self = this;
 		var iconEl = this.refs.refreshIcon;
+		var topIconEl = this.refs.shellHeader && this.refs.shellHeader.refreshIcon;
 		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
+		if (showSpin && topIconEl) topIconEl.classList.add('n1-spin');
 		return Promise.all([
 			n1api.call('proxy-info'),
 			n1api.call('proxy-devices')
 		]).then(function(res) {
 			if (iconEl) iconEl.classList.remove('n1-spin');
+			if (topIconEl) topIconEl.classList.remove('n1-spin');
 			self.data = res[0] || {};
 			self.devicesData = res[1] || {};
 			self.populate();
@@ -66,11 +71,25 @@ return view.extend({
 		if (this.refs.devSearchClear)
 			this.refs.devSearchClear.style.display = q ? '' : 'none';
 
+		var proxiedCnt = 0;
+		var bypassCnt = 0;
+		list.forEach(function(dev) {
+			if (dev.proxied) proxiedCnt += 1;
+			else bypassCnt += 1;
+		});
+
 		var modeLabel = (dd.mode === 'whitelist') ? '白名单模式（仅选中设备代理）' : '黑名单模式（默认全屋代理）';
 		if (this.refs.devCountPill)
 			this.refs.devCountPill.textContent = '在线/已知 ' + list.length + ' 台';
 		if (this.refs.devModeMeta)
 			this.refs.devModeMeta.textContent = modeLabel;
+
+		if (this.refs.kpiDevHero) {
+			this.refs.kpiDevHero.textContent = list.length + ' 台设备';
+			this.refs.kpiDevBadge.textContent = 'br-lan';
+			this.refs.kpiDevMeta1.textContent = '走代理 ' + proxiedCnt + ' 台 · 绕过直连 ' + bypassCnt + ' 台';
+			this.refs.kpiDevMeta2.textContent = (dd.mode === 'whitelist') ? '仅白名单设备走透明代理' : '默认全屋代理，可单设备切换';
+		}
 
 		var filtered = list.filter(function(dev) {
 			if (!q) return true;
@@ -146,7 +165,7 @@ return view.extend({
 				E('td', { 'class': 'n1-mono' }, dev.ip || '—'),
 				E('td', { 'class': 'n1-mono' }, dev.mac || '—'),
 				E('td', {}, [
-					E('span', { 'class': 'n1-pill ' + stCls }, st || 'UNKNOWN')
+					E('span', { 'class': 'n1-ov-badge ' + stCls }, st || 'UNKNOWN')
 				]),
 				E('td', {}, [ sw.el ])
 			]));
@@ -216,6 +235,12 @@ return view.extend({
 	populate: function() {
 		var d = this.data || {};
 		if (!d.ok) {
+			if (this.refs.shellHeader)
+				this.refs.shellHeader.setStatus('bad', '连接异常');
+			if (this.refs.svcStateBadge) {
+				this.refs.svcStateBadge.className = 'n1-ov-badge bad';
+				this.refs.svcStateBadge.textContent = '数据读取失败';
+			}
 			n1api.toast('无法加载代理状态：' + (d.message || '请检查 mihomo 服务并重试'), 'danger');
 			return;
 		}
@@ -223,16 +248,51 @@ return view.extend({
 		var svcs = d.services || {};
 		var mhSvc = svcs.mihomo || {};
 		var tpSvc = svcs['n1-tproxy'] || {};
-		this.refs.mhRunSw.setRunning(!!mhSvc.running);
-		this.refs.tpRunSw.setRunning(!!tpSvc.running);
-		this.refs.modMeta.textContent = 'mihomo PID ' + (mhSvc.pid || '—')
-			+ (mhSvc.running ? (' · 内存 ' + n1api.fmtKb(mhSvc.rss_kb)) : '')
-			+ ' · 自启：mihomo ' + (mhSvc.enabled ? '开' : '关') + ' / tproxy ' + (tpSvc.enabled ? '开' : '关');
+		var bothUp = !!(mhSvc.running && tpSvc.running);
+		var anyUp = !!(mhSvc.running || tpSvc.running);
+
+		if (this.refs.shellHeader) {
+			this.refs.shellHeader.setStatus(bothUp ? 'ok' : (anyUp ? 'warn' : 'bad'), bothUp ? '在线' : (anyUp ? '部分离线' : '代理离线'));
+			this.refs.shellHeader.setMetaPill('mihomo :' + ((d.mihomo && d.mihomo.mixed_port) || 7890) + ' / :' + ((d.mihomo && d.mihomo.tproxy_port) || 7893));
+		}
+		if (this.refs.svcStateBadge) {
+			this.refs.svcStateBadge.className = 'n1-ov-badge ' + (bothUp ? 'ok' : (anyUp ? 'warn' : 'bad'));
+			this.refs.svcStateBadge.textContent = bothUp ? '透明转发就绪' : (mhSvc.running ? 'tproxy 未激活' : 'mihomo 已停止');
+		}
 
 		var sub = d.subscription || {};
+		var mh = d.mihomo || {};
+		var tp = d.tproxy || {};
+		var groups = d.groups || [];
+
+		this.refs.mhStrip.update(mhSvc, '模式 ' + (mh.mode || 'rule') + ' · allow-lan ' + (mh.allow_lan !== false ? '开' : '关'));
+		this.refs.tpStrip.update(tpSvc, (tp.mode === 'whitelist' ? '白名单模式' : '黑名单模式') + ' · 国内段 ' + n1api.fmtNum(tp.china_ip_count || 0));
+
+		// KPI 1: Policy Groups & Active Node
+		var firstGrp = groups.length ? groups[0] : null;
+		this.refs.kpiGrpBadge.textContent = groups.length ? '9095 在线' : '9095 不可达';
+		this.refs.kpiGrpBadge.className = 'n1-ov-badge ' + (groups.length ? 'ok' : 'warn');
+		this.refs.kpiGrpHero.textContent = groups.length + ' 策略组';
+		this.refs.kpiGrpMeta1.textContent = firstGrp ? ('主组 ' + firstGrp.name + ' → ' + (firstGrp.now || '—')) : '未获取到策略组';
+		this.refs.kpiGrpMeta2.textContent = firstGrp ? ('候选 ' + (firstGrp.all || []).length + ' 个节点 · 支持单点/整组测速') : '请检查 9095 控制接口';
+
+		// KPI 2: Subscription & Ports
+		this.refs.kpiSubBadge.textContent = sub.configured ? '订阅已配置' : '未配置订阅';
+		this.refs.kpiSubBadge.className = 'n1-ov-badge ' + (sub.configured ? 'ok' : 'warn');
+		this.refs.kpiSubHero.textContent = (mh.mode === 'global') ? '全局代理' : ((mh.mode === 'direct') ? '全局直连' : '规则分流');
+		this.refs.kpiSubMeta1.textContent = '混合 :' + (mh.mixed_port || 7890) + ' · 透明 :' + (mh.tproxy_port || 7893);
+		this.refs.kpiSubMeta2.textContent = (sub.updated_at || sub.config_updated_at) ? ('更新于 ' + (sub.updated_at || sub.config_updated_at)) : '订阅链接只写不回显';
+
+		// KPI 3: n1-tproxy Rules
+		this.refs.kpiTpBadge.textContent = tp.nft_active ? 'nft 已激活' : 'nft 未加载';
+		this.refs.kpiTpBadge.className = 'n1-ov-badge ' + (tp.nft_active ? 'ok' : 'warn');
+		this.refs.kpiTpHero.textContent = (tp.mode === 'whitelist') ? '白名单模式' : '全屋黑名单';
+		this.refs.kpiTpMeta1.textContent = '国内直连段 ' + n1api.fmtNum(tp.china_ip_count || 0) + ' 条';
+		var customCnt = ((tp.bypass_ips || []).length + (tp.bypass_macs || []).length + (tp.whitelist_ips || []).length + (tp.whitelist_macs || []).length);
+		this.refs.kpiTpMeta2.textContent = '自定义设备规则 ' + customCnt + ' 条 · 直连 CIDR ' + (tp.custom_direct_cidrs || []).length + ' 条';
+
 		this.refs.subWidget.setStatus(!!sub.configured, sub.updated_at || sub.config_updated_at || '');
 
-		var mh = d.mihomo || {};
 		this.refs.mixedPort.value = mh.mixed_port || 7890;
 		this.refs.tproxyPort.value = mh.tproxy_port || 7893;
 		this.refs.allowLan.checked = mh.allow_lan !== false;
@@ -241,15 +301,13 @@ return view.extend({
 		this.refs.logLevel.value = mh.log_level || 'warning';
 		this.refs.headerYaml.value = d.header_yaml || '';
 
-		var groups = d.groups || [];
 		if (!this.selectedGroup || !groups.some(function(g) { return g.name === this.selectedGroup; }, this))
 			this.selectedGroup = groups.length ? groups[0].name : null;
 		this.renderGroups(groups);
 
-		var tp = d.tproxy || {};
 		this.refs.tpEnabled.checked = !!tp.enabled;
 		this.refs.tpBadge.textContent = tp.nft_active ? 'nft 表已激活' : 'nft 表未加载';
-		this.refs.tpBadge.className = tp.nft_active ? 'n1-pill ok' : 'n1-pill warn';
+		this.refs.tpBadge.className = tp.nft_active ? 'n1-ov-badge ok' : 'n1-ov-badge warn';
 		this.refs.tpChinaCount.textContent = '国内直连段：' + n1api.fmtNum(tp.china_ip_count || 0) + ' 条';
 		this.refs.tpMode.value = tp.mode || 'blacklist';
 		this.refs.tpBypassIps.value = (tp.bypass_ips || []).join('\n');
@@ -359,7 +417,7 @@ return view.extend({
 				}
 			}, [
 				E('span', {}, node.name),
-				isNow ? E('span', { 'class': 'n1-pill info' }, [ n1api.icon('check', 12), '当前' ]) : document.createTextNode('')
+				isNow ? E('span', { 'class': 'n1-ov-badge info' }, [ n1api.icon('check', 12), '当前' ]) : document.createTextNode('')
 			]);
 
 			var card = E('div', { 'class': 'n1-node-card' + (isNow ? ' is-active' : '') }, [
@@ -542,18 +600,107 @@ return view.extend({
 			dCidr: n1api.uid('prx-dcidr')
 		};
 
-		this.refs.refreshIcon = n1api.icon('refresh', 15);
-		this.refs.mhRunSw = n1api.runningSwitch('mihomo', {
-			prefix: 'mihomo',
-			initial: false,
+		this.refs.shellHeader = n1api.renderShellHeader('proxy', {
+			statusLevel: 'ok',
+			statusText: '在线',
+			refreshText: '刷新状态',
+			metaPillText: 'mihomo :7890 / :7893',
+			onRefresh: function() { self.reloadData(true); }
+		});
+
+		this.refs.svcStateBadge = E('span', { 'class': 'n1-ov-badge ok' }, '透明转发就绪');
+		this.refs.refreshIcon = n1api.icon('refresh', 14);
+
+		var actionBar = E('div', { 'class': 'n1-ov-actionbar' }, [
+			E('div', { 'class': 'n1-ov-subtitle-wrap' }, [
+				E('p', { 'class': 'n1-ov-subtitle' }, '管理脱敏订阅源、在线切换 9095 策略组节点与测速、调整内核参数及设备级 nftables 透明代理分流'),
+				this.refs.svcStateBadge
+			]),
+			E('div', { 'class': 'n1-ov-actions' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn',
+					'click': function() { self.reloadData(true); }
+				}, [ this.refs.refreshIcon, '刷新状态' ]),
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn',
+					'click': function(ev) { self.handleTestSub(ev); }
+				}, [ n1api.icon('bolt', 14), '测试现有订阅' ]),
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn n1-ov-btn-primary',
+					'click': function(ev) { self.handleGroupDelay(ev); }
+				}, [ n1api.ovIcon('gauge', 14), '测当前组延迟' ])
+			])
+		]);
+
+		this.refs.mhStrip = n1api.makeServiceStrip('mihomo', {
 			onChanged: function() { self.reloadData(false); }
 		});
-		this.refs.tpRunSw = n1api.runningSwitch('n1-tproxy', {
-			prefix: 'n1-tproxy',
-			initial: false,
+		this.refs.tpStrip = n1api.makeServiceStrip('n1-tproxy', {
 			onChanged: function() { self.reloadData(false); }
 		});
-		this.refs.modMeta = E('span', { 'class': 'n1-mod-meta' }, '');
+		var svcStrips = E('div', { 'class': 'n1-ov-svc-strip-grid' }, [
+			this.refs.mhStrip.el,
+			this.refs.tpStrip.el
+		]);
+
+		// 4-Column Compact KPI Strip
+		this.refs.kpiGrpBadge = E('span', { 'class': 'n1-ov-badge ok' }, '9095 在线');
+		this.refs.kpiGrpHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '— 策略组');
+		this.refs.kpiGrpMeta1 = E('div', {}, '主策略组 —');
+		this.refs.kpiGrpMeta2 = E('div', {}, '候选节点 —');
+
+		this.refs.kpiSubBadge = E('span', { 'class': 'n1-ov-badge ok' }, '已配置');
+		this.refs.kpiSubHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '规则分流');
+		this.refs.kpiSubMeta1 = E('div', {}, '混合 :7890 · 透明 :7893');
+		this.refs.kpiSubMeta2 = E('div', {}, '更新于 —');
+
+		this.refs.kpiTpBadge = E('span', { 'class': 'n1-ov-badge ok' }, 'nft 已激活');
+		this.refs.kpiTpHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '全屋黑名单');
+		this.refs.kpiTpMeta1 = E('div', {}, '国内直连段 —');
+		this.refs.kpiTpMeta2 = E('div', {}, '自定义规则 —');
+
+		this.refs.kpiDevBadge = E('span', { 'class': 'n1-ov-badge info' }, 'br-lan');
+		this.refs.kpiDevHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '— 台设备');
+		this.refs.kpiDevMeta1 = E('div', {}, '走代理 — · 直连 —');
+		this.refs.kpiDevMeta2 = E('div', {}, '单设备一键切换');
+
+		var kpiGrid = E('section', { 'class': 'n1-ov-kpi-grid-4', 'aria-label': '代理与透明转发核心指标' }, [
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.ovIcon('svc-mihomo', 15), '策略组与节点' ]),
+					this.refs.kpiGrpBadge
+				]),
+				this.refs.kpiGrpHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiGrpMeta1, this.refs.kpiGrpMeta2 ])
+			]),
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('download', 15), '订阅与端口' ]),
+					this.refs.kpiSubBadge
+				]),
+				this.refs.kpiSubHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiSubMeta1, this.refs.kpiSubMeta2 ])
+			]),
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.ovIcon('svc-tproxy', 15), '透明转发规则' ]),
+					this.refs.kpiTpBadge
+				]),
+				this.refs.kpiTpHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiTpMeta1, this.refs.kpiTpMeta2 ])
+			]),
+			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('laptop', 15), '局域网分流设备' ]),
+					this.refs.kpiDevBadge
+				]),
+				this.refs.kpiDevHero,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiDevMeta1, this.refs.kpiDevMeta2 ])
+			])
+		]);
 
 		this.refs.subWidget = n1api.secretInput({
 			id: ids.sub,
@@ -587,9 +734,9 @@ return view.extend({
 		this.refs.headerYaml = E('textarea', { 'id': ids.hdr, 'class': 'n1-textarea n1-textarea-lg', 'spellcheck': 'false' });
 
 		this.refs.tpEnabled = E('input', { 'type': 'checkbox' });
-		this.refs.tpBadge = E('span', { 'class': 'n1-pill' }, '—');
+		this.refs.tpBadge = E('span', { 'class': 'n1-ov-badge' }, '—');
 		this.refs.tpChinaCount = E('span', { 'class': 'n1-muted n1-num' }, '');
-		this.refs.devCountPill = E('span', { 'class': 'n1-pill info' }, '载入中');
+		this.refs.devCountPill = E('span', { 'class': 'n1-ov-badge info' }, '载入中');
 		this.refs.devModeMeta = E('span', { 'class': 'n1-muted' }, '');
 		this.refs.devSearch = E('input', {
 			'type': 'text',
@@ -648,192 +795,178 @@ return view.extend({
 			])
 		]);
 
-		var node = E('div', { 'class': 'cbi-map n1-app' }, [
+		var node = E('div', { 'class': 'cbi-map n1-app n1-ov-app' }, [
 			n1api.dashboardCss(),
-			n1api.pageHeader({
-				icon: 'shield',
-				title: '代理与透明转发（mihomo & n1-tproxy）',
-				subtitle: '管理脱敏订阅源、在线切换策略组节点、调整内核参数与设备级 nftables 透明代理分流。',
-				actions: [
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn has-icon',
-						'click': function() { self.reloadData(true); }
-					}, [ this.refs.refreshIcon, '刷新状态' ])
-				]
-			}),
+			this.refs.shellHeader.el,
+			E('div', { 'class': 'n1-ov-body' }, [
+				actionBar,
+				svcStrips,
+				kpiGrid,
 
-			E('div', { 'class': 'n1-mod-bar' }, [
-				E('div', { 'class': 'n1-mod-bar-left' }, [
-					this.refs.mhRunSw.el,
-					this.refs.tpRunSw.el,
-					this.refs.modMeta
-				])
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': '订阅源管理' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, '订阅源管理'),
-						E('p', { 'class': 'n1-section-desc' }, '订阅链接采用只写不回显策略；留空不会改动已有订阅。')
-					])
-				]),
-				n1api.formRow({
-					label: '新订阅 URL',
-					forId: ids.sub,
-					control: [ this.refs.subWidget.el, this.refs.subErr ]
-				}),
-				E('div', { 'class': 'n1-actions' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn n1-btn-primary has-icon',
-						'click': function(ev) { self.handleSaveSub(true, ev); }
-					}, [ n1api.icon('download', 15), '保存并拉取更新' ]),
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn',
-						'click': function(ev) { self.handleSaveSub(false, ev); }
-					}, '仅保存地址'),
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn has-icon',
-						'click': function(ev) { self.handleTestSub(ev); }
-					}, [ n1api.icon('bolt', 15), '测试现有订阅' ])
-				]),
-				this.refs.subLog
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': '策略组切换与延迟测试' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, '策略组与节点切换'),
-						E('p', { 'class': 'n1-section-desc' }, '通过本地 9095 控制 API 实时测速并切换 Selector 节点。')
-					]),
-					E('div', { 'class': 'n1-inline-row' }, [
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn n1-btn-primary n1-btn-sm has-icon',
-							'click': function(ev) { self.handleGroupDelay(ev); }
-						}, [ n1api.icon('bolt', 13), '测当前组延迟' ]),
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn n1-btn-sm has-icon',
-							'click': function() { self.reloadData(true); }
-						}, [ n1api.icon('refresh', 13), '刷新节点' ])
-					])
-				]),
-				this.refs.groupPills,
-				this.refs.groupMeta,
-				this.refs.nodeGrid
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': 'mihomo 核心参数' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, 'mihomo 核心参数'),
-						E('p', { 'class': 'n1-section-desc' }, '保存前强制运行 mihomo -t 预检，避免错误配置中断网络。')
-					])
-				]),
-				E('div', { 'class': 'n1-form' }, [
-					n1api.formRow({ label: '混合代理端口', forId: ids.mixed, control: this.refs.mixedPort, hint: '对应 mixed-port，默认 7890。' }),
-					n1api.formRow({ label: '透明代理端口', forId: ids.tport, control: this.refs.tproxyPort, hint: '对应 tproxy-port，默认 7893。' }),
-					n1api.formRow({ label: '运行模式', forId: ids.mode, control: this.refs.mode }),
-					n1api.formRow({ label: '日志级别', forId: ids.loglvl, control: this.refs.logLevel }),
-					n1api.formRow({
-						label: '网络选项',
-						control: E('div', { 'class': 'n1-inline-row' }, [
-							E('label', { 'class': 'n1-check-label' }, [ this.refs.allowLan, E('span', {}, '允许局域网设备连接（allow-lan）') ]),
-							E('label', { 'class': 'n1-check-label' }, [ this.refs.ipv6, E('span', {}, '启用 IPv6 支持') ])
-						])
-					})
-				]),
-				E('div', { 'class': 'n1-actions' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn n1-btn-primary has-icon',
-						'click': function(ev) { self.handleSaveMihomo(ev); }
-					}, [ n1api.icon('save', 15), '校验并保存参数' ])
-				]),
-				E('details', { 'class': 'n1-details' }, [
-					E('summary', {}, [
-						E('span', { 'class': 'n1-details-chevron n1-icon', 'aria-hidden': 'true' }, [ n1api.icon('chevron-right', 15) ]),
-						'进阶：编辑 header.yaml（已自动脱敏 secret）'
-					]),
-					E('div', { 'class': 'n1-details-body' }, [
-						E('label', { 'for': ids.hdr, 'class': 'n1-field-hint' },
-							'请保留 secret: "__API_SECRET__" 占位符，保存时后端自动补齐真实密钥并执行 mihomo -t 校验。'),
-						this.refs.headerYaml,
-						E('div', { 'class': 'n1-actions' }, [
+				E('section', { 'class': 'n1-section', 'aria-label': '策略组切换与延迟测试' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.ovIcon('svc-mihomo', 16), '策略组与节点切换' ]),
+							E('p', { 'class': 'n1-section-desc' }, '通过本地 9095 控制 API 实时测速并切换 Selector 节点。')
+						]),
+						E('div', { 'class': 'n1-inline-row' }, [
 							E('button', {
 								'type': 'button',
-								'class': 'n1-btn n1-btn-primary has-icon',
-								'click': function(ev) { self.handleSaveHeader(ev); }
-							}, [ n1api.icon('save', 15), '校验并保存 header.yaml' ])
-						])
-					])
-				])
-			]),
-
-			E('section', { 'class': 'n1-section', 'aria-label': 'n1-tproxy 透明转发分流' }, [
-				E('div', { 'class': 'n1-section-header' }, [
-					E('div', {}, [
-						E('h3', {}, 'n1-tproxy 透明转发分流'),
-						E('p', { 'class': 'n1-section-desc' }, '按设备 IP/MAC 与目标 CIDR 精准控制局域网透明代理流量。')
-					]),
-					E('div', { 'class': 'n1-inline-row' }, [ this.refs.tpBadge, this.refs.tpChinaCount ])
-				]),
-				E('div', { 'class': 'n1-dev-card', 'aria-label': '局域网设备分流表' }, [
-					E('div', { 'class': 'n1-dev-toolbar' }, [
-						E('div', { 'class': 'n1-inline-row' }, [
-							E('strong', { 'class': 'n1-subcard-title' }, '局域网设备一键分流（br-lan）'),
-							this.refs.devCountPill,
-							this.refs.devModeMeta
-						]),
-						E('div', { 'class': 'n1-dev-search' }, [
-							this.refs.devSearch,
-							this.refs.devSearchClear,
+								'class': 'n1-btn n1-btn-primary n1-btn-sm has-icon',
+								'click': function(ev) { self.handleGroupDelay(ev); }
+							}, [ n1api.icon('bolt', 13), '测当前组延迟' ]),
 							E('button', {
 								'type': 'button',
 								'class': 'n1-btn n1-btn-sm has-icon',
-								'click': function(ev) { self.reloadDevices(ev.currentTarget); }
-							}, [ n1api.icon('refresh', 13), '刷新设备' ])
+								'click': function() { self.reloadData(true); }
+							}, [ n1api.icon('refresh', 13), '刷新节点' ])
 						])
 					]),
-					E('div', { 'class': 'n1-table-wrap' }, [
-						E('table', { 'class': 'n1-table' }, [
-							E('thead', {}, [
-								E('tr', {}, [
-									E('th', {}, '设备备注 / 主机名'),
-									E('th', {}, 'IPv4 地址'),
-									E('th', {}, 'MAC 地址'),
-									E('th', {}, 'ARP 状态'),
-									E('th', {}, '透明代理分流')
-								])
-							]),
-							this.refs.devTbody
+					this.refs.groupPills,
+					this.refs.groupMeta,
+					this.refs.nodeGrid
+				]),
+
+				E('section', { 'class': 'n1-section', 'aria-label': '订阅源管理' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.icon('download', 16), '订阅源管理' ]),
+							E('p', { 'class': 'n1-section-desc' }, '订阅链接采用只写不回显策略；留空不会改动已有订阅。')
 						])
+					]),
+					n1api.formRow({
+						label: '新订阅 URL',
+						forId: ids.sub,
+						control: [ this.refs.subWidget.el, this.refs.subErr ]
+					}),
+					E('div', { 'class': 'n1-actions' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn n1-btn-primary has-icon',
+							'click': function(ev) { self.handleSaveSub(true, ev); }
+						}, [ n1api.icon('download', 14), '保存并拉取更新' ]),
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn',
+							'click': function(ev) { self.handleSaveSub(false, ev); }
+						}, '仅保存地址'),
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn has-icon',
+							'click': function(ev) { self.handleTestSub(ev); }
+						}, [ n1api.icon('bolt', 14), '测试现有订阅' ])
+					]),
+					this.refs.subLog
+				]),
+
+				E('section', { 'class': 'n1-section', 'aria-label': 'n1-tproxy 透明转发分流' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.ovIcon('svc-tproxy', 16), 'n1-tproxy 透明转发分流' ]),
+							E('p', { 'class': 'n1-section-desc' }, '按设备 IP/MAC 与目标 CIDR 精准控制局域网透明代理流量。')
+						]),
+						E('div', { 'class': 'n1-inline-row' }, [ this.refs.tpBadge, this.refs.tpChinaCount ])
+					]),
+					E('div', { 'class': 'n1-dev-card', 'aria-label': '局域网设备分流表' }, [
+						E('div', { 'class': 'n1-dev-toolbar' }, [
+							E('div', { 'class': 'n1-inline-row' }, [
+								E('strong', { 'class': 'n1-subcard-title' }, '局域网设备一键分流（br-lan）'),
+								this.refs.devCountPill,
+								this.refs.devModeMeta
+							]),
+							E('div', { 'class': 'n1-dev-search' }, [
+								this.refs.devSearch,
+								this.refs.devSearchClear,
+								E('button', {
+									'type': 'button',
+									'class': 'n1-btn n1-btn-sm has-icon',
+									'click': function(ev) { self.reloadDevices(ev.currentTarget); }
+								}, [ n1api.icon('refresh', 13), '刷新设备' ])
+							])
+						]),
+						E('div', { 'class': 'n1-table-wrap' }, [
+							E('table', { 'class': 'n1-table' }, [
+								E('thead', {}, [
+									E('tr', {}, [
+										E('th', {}, '设备备注 / 主机名'),
+										E('th', {}, 'IPv4 地址'),
+										E('th', {}, 'MAC 地址'),
+										E('th', {}, 'ARP 状态'),
+										E('th', {}, '透明代理分流')
+									])
+								]),
+								this.refs.devTbody
+							])
+						])
+					]),
+					E('div', { 'class': 'n1-form' }, [
+						n1api.formRow({
+							label: '透明转发开关',
+							control: E('label', { 'class': 'n1-check-label' }, [ this.refs.tpEnabled, E('span', {}, '启用 nftables TPROXY 透明转发') ])
+						}),
+						n1api.formRow({ label: '设备分流模式', forId: ids.tpMode, control: this.refs.tpMode })
+					]),
+					this.refs.tpBlacklistBox,
+					this.refs.tpWhitelistBox,
+					E('div', { 'class': 'n1-subcard' }, [
+						E('label', { 'for': ids.dCidr, 'class': 'n1-subcard-title' }, '自定义直连目标 CIDR'),
+						E('span', { 'class': 'n1-field-hint' }, '每行 1 个目标 IP 或 CIDR 网段，自动叠加到 bypass_v4 集合'),
+						this.refs.tpDirectCidrs
+					]),
+					E('div', { 'class': 'n1-actions' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn n1-btn-primary has-icon',
+							'click': function(ev) { self.handleSaveTproxy(ev); }
+						}, [ n1api.icon('save', 14), '预检（nft -c）并生效' ])
 					])
 				]),
-				E('div', { 'class': 'n1-form' }, [
-					n1api.formRow({
-						label: '透明转发开关',
-						control: E('label', { 'class': 'n1-check-label' }, [ this.refs.tpEnabled, E('span', {}, '启用 nftables TPROXY 透明转发') ])
-					}),
-					n1api.formRow({ label: '设备分流模式', forId: ids.tpMode, control: this.refs.tpMode })
-				]),
-				this.refs.tpBlacklistBox,
-				this.refs.tpWhitelistBox,
-				E('div', { 'class': 'n1-subcard' }, [
-					E('label', { 'for': ids.dCidr, 'class': 'n1-subcard-title' }, '自定义直连目标 CIDR'),
-					E('span', { 'class': 'n1-field-hint' }, '每行 1 个目标 IP 或 CIDR 网段，自动叠加到 bypass_v4 集合'),
-					this.refs.tpDirectCidrs
-				]),
-				E('div', { 'class': 'n1-actions' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn n1-btn-primary has-icon',
-						'click': function(ev) { self.handleSaveTproxy(ev); }
-					}, [ n1api.icon('save', 15), '预检（nft -c）并生效' ])
+
+				E('section', { 'class': 'n1-section', 'aria-label': 'mihomo 核心参数' }, [
+					E('div', { 'class': 'n1-section-header' }, [
+						E('div', {}, [
+							E('h3', {}, [ n1api.icon('settings', 16), 'mihomo 核心参数' ]),
+							E('p', { 'class': 'n1-section-desc' }, '保存前强制运行 mihomo -t 预检，避免错误配置中断网络。')
+						])
+					]),
+					E('div', { 'class': 'n1-form' }, [
+						n1api.formRow({ label: '混合代理端口', forId: ids.mixed, control: this.refs.mixedPort, hint: '对应 mixed-port，默认 7890。' }),
+						n1api.formRow({ label: '透明代理端口', forId: ids.tport, control: this.refs.tproxyPort, hint: '对应 tproxy-port，默认 7893。' }),
+						n1api.formRow({ label: '运行模式', forId: ids.mode, control: this.refs.mode }),
+						n1api.formRow({ label: '日志级别', forId: ids.loglvl, control: this.refs.logLevel }),
+						n1api.formRow({
+							label: '网络选项',
+							control: E('div', { 'class': 'n1-inline-row' }, [
+								E('label', { 'class': 'n1-check-label' }, [ this.refs.allowLan, E('span', {}, '允许局域网设备连接（allow-lan）') ]),
+								E('label', { 'class': 'n1-check-label' }, [ this.refs.ipv6, E('span', {}, '启用 IPv6 支持') ])
+							])
+						})
+					]),
+					E('div', { 'class': 'n1-actions' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'n1-btn n1-btn-primary has-icon',
+							'click': function(ev) { self.handleSaveMihomo(ev); }
+						}, [ n1api.icon('save', 14), '校验并保存参数' ])
+					]),
+					E('details', { 'class': 'n1-details' }, [
+						E('summary', {}, [
+							E('span', { 'class': 'n1-details-chevron n1-icon', 'aria-hidden': 'true' }, [ n1api.icon('chevron-right', 15) ]),
+							'进阶：编辑 header.yaml（已自动脱敏 secret）'
+						]),
+						E('div', { 'class': 'n1-details-body' }, [
+							E('label', { 'for': ids.hdr, 'class': 'n1-field-hint' },
+								'请保留 secret: "__API_SECRET__" 占位符，保存时后端自动补齐真实密钥并执行 mihomo -t 校验。'),
+							this.refs.headerYaml,
+							E('div', { 'class': 'n1-actions' }, [
+								E('button', {
+									'type': 'button',
+									'class': 'n1-btn n1-btn-primary has-icon',
+									'click': function(ev) { self.handleSaveHeader(ev); }
+								}, [ n1api.icon('save', 14), '校验并保存 header.yaml' ])
+							])
+						])
+					])
 				])
 			])
 		]);

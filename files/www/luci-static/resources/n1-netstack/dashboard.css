@@ -1290,6 +1290,24 @@ body.dark-mode {
 	}
 }
 
+@media (max-width: 1180px) {
+	.n1-ov-topbar-inner {
+		padding: 10px 16px;
+		gap: 10px;
+	}
+	.n1-ov-brand-title {
+		font-size: 14px;
+	}
+	.n1-ov-nav-item {
+		padding: 6px 8px;
+		font-size: 12px;
+	}
+	.n1-ov-meta-pill {
+		padding: 0 9px;
+		font-size: 11.5px;
+	}
+}
+
 @media (max-width: 720px) {
 	.n1-grid-2,
 	.n1-grid-3 {
@@ -1336,6 +1354,24 @@ body.dark-mode {
 	align-items: start;
 }
 
+@media (max-width: 1180px) {
+	.n1-ov-topbar-inner {
+		padding: 10px 16px;
+		gap: 10px;
+	}
+	.n1-ov-brand-title {
+		font-size: 14px;
+	}
+	.n1-ov-nav-item {
+		padding: 6px 8px;
+		font-size: 12px;
+	}
+	.n1-ov-meta-pill {
+		padding: 0 9px;
+		font-size: 11.5px;
+	}
+}
+
 @media (max-width: 720px) {
 	.n1-form-row {
 		grid-template-columns: 1fr;
@@ -1349,6 +1385,24 @@ body.dark-mode {
 	color: var(--n1-text-primary);
 	padding-block-start: 7px;
 	line-height: 1.4;
+}
+
+@media (max-width: 1180px) {
+	.n1-ov-topbar-inner {
+		padding: 10px 16px;
+		gap: 10px;
+	}
+	.n1-ov-brand-title {
+		font-size: 14px;
+	}
+	.n1-ov-nav-item {
+		padding: 6px 8px;
+		font-size: 12px;
+	}
+	.n1-ov-meta-pill {
+		padding: 0 9px;
+		font-size: 11.5px;
+	}
 }
 
 @media (max-width: 720px) {
@@ -2313,8 +2367,9 @@ body.dark-mode {
 }
 
 /* =====================================================================
- * Overview Console (Tab 1) — Scoped 1:1 Mockup Styles (.n1-ov-*)
- * Strictly isolated from Tabs 2–6 shared styles to guarantee zero regression.
+ * Unified N1 Console Design System (All 6 Tabs) — Mockup Light Theme (.n1-ov-*)
+ * Pure white cards (#FFFFFF), 1px solid #E5E7EB, 12px radius, #F5F7FA canvas,
+ * with graceful dark-mode degradation and WCAG 2.2 AA contrast.
  * ===================================================================== */
 :root {
 	--n1-ov-canvas: #f5f7fa;
@@ -2331,18 +2386,18 @@ body.dark-mode {
 
 	--n1-ov-text: #111827;
 	--n1-ov-text-2: #374151;
-	--n1-ov-text-muted: #6b7280;
+	--n1-ov-text-muted: #5c6573;
 
 	--n1-ov-primary: #2563eb;
 	--n1-ov-primary-hover: #1d4ed8;
 	--n1-ov-green: #16a34a;
-	--n1-ov-green-solid: #16a34a;
+	--n1-ov-green-solid: #15803d;
 	--n1-ov-green-bg: #dcfce7;
 	--n1-ov-green-text: #15803d;
 	--n1-ov-blue-bg: #dbeafe;
 	--n1-ov-blue-text: #1d4ed8;
 	--n1-ov-amber-bg: #fef3c7;
-	--n1-ov-amber-text: #b45309;
+	--n1-ov-amber-text: #92400e;
 	--n1-ov-red-bg: #fee2e2;
 	--n1-ov-red-text: #b91c1c;
 
@@ -2351,7 +2406,7 @@ body.dark-mode {
 	--n1-ov-bar-disk: #16a34a;
 	--n1-ov-bar-tmp: #60a5fa;
 	--n1-ov-switch-off-bg: #e5e7eb;
-	--n1-ov-switch-off-text: #4b5563;
+	--n1-ov-switch-off-text: #374151;
 	--n1-ov-gridline: #e2e8f0;
 }
 
@@ -2437,14 +2492,24 @@ body.dark-mode {
 	--n1-ov-gridline: #263449;
 }
 
-/* LuCI Bootstrap Shell Overrides — Overview Page Only */
+/* LuCI Bootstrap Shell Overrides — All 6 N1 Console Tabs */
+body[data-page="admin-services-n1-netstack"],
 body[data-page="admin-services-n1-netstack-overview"],
-body[data-page="admin-services-n1-netstack"] {
+body[data-page="admin-services-n1-netstack-dns"],
+body[data-page="admin-services-n1-netstack-proxy"],
+body[data-page="admin-services-n1-netstack-magpie"],
+body[data-page="admin-services-n1-netstack-tunnel"],
+body[data-page="admin-services-n1-netstack-ops"] {
 	background: var(--n1-ov-canvas) !important;
 }
 
+body[data-page="admin-services-n1-netstack"] #maincontent.container,
 body[data-page="admin-services-n1-netstack-overview"] #maincontent.container,
-body[data-page="admin-services-n1-netstack"] #maincontent.container {
+body[data-page="admin-services-n1-netstack-dns"] #maincontent.container,
+body[data-page="admin-services-n1-netstack-proxy"] #maincontent.container,
+body[data-page="admin-services-n1-netstack-magpie"] #maincontent.container,
+body[data-page="admin-services-n1-netstack-tunnel"] #maincontent.container,
+body[data-page="admin-services-n1-netstack-ops"] #maincontent.container {
 	max-width: 100% !important;
 	width: 100% !important;
 	padding: 0 !important;
@@ -2452,8 +2517,13 @@ body[data-page="admin-services-n1-netstack"] #maincontent.container {
 	background: var(--n1-ov-canvas) !important;
 }
 
+body[data-page="admin-services-n1-netstack"] #tabmenu,
 body[data-page="admin-services-n1-netstack-overview"] #tabmenu,
-body[data-page="admin-services-n1-netstack"] #tabmenu {
+body[data-page="admin-services-n1-netstack-dns"] #tabmenu,
+body[data-page="admin-services-n1-netstack-proxy"] #tabmenu,
+body[data-page="admin-services-n1-netstack-magpie"] #tabmenu,
+body[data-page="admin-services-n1-netstack-tunnel"] #tabmenu,
+body[data-page="admin-services-n1-netstack-ops"] #tabmenu {
 	display: none !important;
 }
 
@@ -3610,12 +3680,504 @@ button.n1-ov-meta-pill:hover {
 	border-top: 1px solid var(--n1-ov-border-soft);
 }
 
-/* Doctor panel integration inside Overview */
+/* Doctor panel integration inside Console Shell */
 .n1-ov-app .n1-doctor-panel {
 	border-radius: 12px;
 	border-color: var(--n1-ov-border);
 	box-shadow: var(--n1-ov-shadow);
 	margin-bottom: 18px;
+}
+
+/* =====================================================================
+ * Unified Tabs 2–6 Console Components inside .n1-ov-app
+ * ===================================================================== */
+
+/* Compact KPI Grids (2 / 3 / 4 columns for sub-tabs) */
+.n1-ov-kpi-grid-4 {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 14px;
+	margin-bottom: 18px;
+}
+
+.n1-ov-kpi-grid-3 {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 14px;
+	margin-bottom: 18px;
+}
+
+.n1-ov-kpi-grid-2 {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 14px;
+	margin-bottom: 18px;
+}
+
+@media (max-width: 1120px) {
+	.n1-ov-kpi-grid-4 {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 820px) {
+	.n1-ov-kpi-grid-3 {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 560px) {
+	.n1-ov-kpi-grid-4,
+	.n1-ov-kpi-grid-3,
+	.n1-ov-kpi-grid-2 {
+		grid-template-columns: 1fr;
+	}
+}
+
+.n1-ov-kpi-card.is-compact {
+	min-height: 118px;
+	padding: 14px 16px;
+	gap: 8px;
+}
+
+.n1-ov-kpi-card.is-compact .n1-ov-kpi-hero {
+	font-size: 22px;
+	margin-top: 2px;
+}
+
+/* Service Control Strip Card (Tabs 2–5) */
+.n1-ov-svc-strip-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 14px;
+	margin-bottom: 18px;
+}
+
+@media (max-width: 960px) {
+	.n1-ov-svc-strip-grid {
+		grid-template-columns: 1fr;
+	}
+}
+
+.n1-ov-svc-strip {
+	background: var(--n1-ov-card);
+	border: 1px solid var(--n1-ov-border);
+	border-radius: 12px;
+	padding: 15px 18px;
+	box-shadow: var(--n1-ov-shadow);
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+	transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.n1-ov-svc-strip.is-single {
+	margin-bottom: 18px;
+}
+
+.n1-ov-svc-strip.is-down {
+	border-color: var(--n1-err-border);
+}
+
+.n1-ov-svc-strip-controls {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
+}
+
+.n1-ov-svc-strip-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 14px;
+	padding-top: 8px;
+	border-top: 1px solid var(--n1-ov-border-soft);
+}
+
+.n1-ov-svc-strip-meta .n1-ov-svc-pid {
+	margin-top: 0;
+}
+
+.n1-ov-svc-strip-meta .n1-ov-svc-ports {
+	min-height: 0;
+}
+
+.n1-ov-svc-strip-extra {
+	font-size: 12px;
+	color: var(--n1-ov-text-muted);
+	font-variant-numeric: tabular-nums;
+	margin-inline-start: auto;
+}
+
+/* Danger button variant in .n1-ov-btn family */
+.n1-ov-btn-danger-outline {
+	background: var(--n1-ov-card);
+	border-color: var(--n1-err-border);
+	color: var(--n1-ov-red-text);
+}
+
+.n1-ov-btn-danger-outline:hover:not(:disabled) {
+	background: var(--n1-ov-red-bg);
+	border-color: var(--n1-ov-red-text);
+	color: var(--n1-ov-red-text);
+}
+
+/* Harmonize shared sections, cards, tables, forms, inputs, buttons inside .n1-ov-app */
+.n1-ov-app .n1-section {
+	background: var(--n1-ov-card);
+	border: 1px solid var(--n1-ov-border);
+	border-radius: 12px;
+	padding: 18px 20px;
+	margin-block-end: 18px;
+	box-shadow: var(--n1-ov-shadow);
+	gap: 14px;
+}
+
+.n1-ov-app .n1-section-header {
+	padding-block-end: 12px;
+	border-bottom: 1px solid var(--n1-ov-border-soft);
+	align-items: center;
+}
+
+.n1-ov-app .n1-section-header h3 {
+	font-size: 15px;
+	font-weight: 700;
+	color: var(--n1-ov-text);
+	gap: 7px;
+}
+
+.n1-ov-app .n1-section-header h3 .n1-icon {
+	color: var(--n1-ov-text-2);
+}
+
+.n1-ov-app .n1-section-desc {
+	font-size: 12.5px;
+	color: var(--n1-ov-text-muted);
+	margin-top: 3px;
+}
+
+.n1-ov-app .n1-subcard {
+	background: var(--n1-ov-subtle);
+	border: 1px solid var(--n1-ov-border-soft);
+	border-radius: 10px;
+	padding: 14px 16px;
+}
+
+.n1-ov-app .n1-subcard-title {
+	font-size: 13.5px;
+	font-weight: 600;
+	color: var(--n1-ov-text);
+}
+
+.n1-ov-app .n1-dev-card {
+	background: var(--n1-ov-subtle);
+	border: 1px solid var(--n1-ov-border-soft);
+	border-radius: 10px;
+	padding: 14px 16px;
+}
+
+.n1-ov-app .n1-btn {
+	min-height: 34px;
+	padding: 0 12px;
+	border-radius: 8px;
+	border: 1px solid var(--n1-ov-border-btn);
+	background: var(--n1-ov-card);
+	color: var(--n1-ov-text-2);
+	font-size: 12.5px;
+	font-weight: 500;
+	box-shadow: var(--n1-ov-shadow);
+}
+
+.n1-ov-app .n1-btn-sm {
+	min-height: 28px;
+	padding: 0 10px;
+	border-radius: 7px;
+	font-size: 12px;
+}
+
+.n1-ov-app .n1-btn-icon {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+}
+
+.n1-ov-app .n1-btn-primary {
+	background: var(--n1-ov-primary);
+	border-color: transparent;
+	color: #ffffff;
+	font-weight: 600;
+	box-shadow: 0 1px 2px rgba(37, 99, 235, 0.2);
+}
+
+.n1-ov-app .n1-btn-primary:hover:not(:disabled) {
+	background: var(--n1-ov-primary-hover);
+	border-color: transparent;
+	color: #ffffff;
+}
+
+.n1-ov-app .n1-btn-danger-outline {
+	background: var(--n1-ov-card);
+	border-color: var(--n1-err-border);
+	color: var(--n1-ov-red-text);
+	box-shadow: none;
+}
+
+.n1-ov-app .n1-btn-danger-outline:hover:not(:disabled) {
+	background: var(--n1-ov-red-bg);
+	border-color: var(--n1-ov-red-text);
+	color: var(--n1-ov-red-text);
+}
+
+.n1-ov-app .n1-btn-ghost {
+	background: transparent;
+	border-color: transparent;
+	box-shadow: none;
+	color: var(--n1-ov-text-muted);
+}
+
+.n1-ov-app .n1-btn-ghost:hover:not(:disabled) {
+	background: var(--n1-ov-chip-bg);
+	color: var(--n1-ov-text);
+}
+
+.n1-ov-app .n1-pill {
+	border: 0;
+	padding: 3px 9px;
+	font-size: 11.5px;
+	font-weight: 600;
+	background: var(--n1-ov-chip-bg);
+	color: var(--n1-ov-text-2);
+}
+
+.n1-ov-app .n1-pill.ok {
+	background: var(--n1-ov-green-bg);
+	color: var(--n1-ov-green-text);
+}
+
+.n1-ov-app .n1-pill.info {
+	background: var(--n1-ov-blue-bg);
+	color: var(--n1-ov-blue-text);
+}
+
+.n1-ov-app .n1-pill.warn {
+	background: var(--n1-ov-amber-bg);
+	color: var(--n1-ov-amber-text);
+}
+
+.n1-ov-app .n1-pill.bad {
+	background: var(--n1-ov-red-bg);
+	color: var(--n1-ov-red-text);
+}
+
+.n1-ov-app .n1-input,
+.n1-ov-app .n1-select,
+.n1-ov-app .n1-textarea {
+	border: 1px solid var(--n1-ov-border-btn);
+	border-radius: 8px;
+	background: var(--n1-ov-card);
+	color: var(--n1-ov-text);
+	font-size: 13px;
+	min-height: 34px;
+	padding: 6px 10px;
+}
+
+.n1-ov-app .n1-input:focus,
+.n1-ov-app .n1-select:focus,
+.n1-ov-app .n1-textarea:focus {
+	border-color: var(--n1-ov-primary);
+	box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.n1-ov-app .n1-textarea {
+	background: var(--n1-ov-subtle);
+	font-size: 12.5px;
+	line-height: 1.55;
+}
+
+.n1-ov-app .n1-textarea:focus {
+	background: var(--n1-ov-card);
+}
+
+.n1-ov-app .n1-select-auto,
+.n1-ov-app .n1-input-sm,
+.n1-ov-app .n1-input-md {
+	align-self: flex-start;
+}
+
+.n1-ov-app .n1-field-label {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--n1-ov-text-2);
+}
+
+.n1-ov-app .n1-field-hint,
+.n1-ov-app .n1-muted {
+	color: var(--n1-ov-text-muted);
+}
+
+.n1-ov-app .n1-table-wrap {
+	border: 1px solid var(--n1-ov-border);
+	border-radius: 10px;
+	background: var(--n1-ov-card);
+	overflow-x: auto;
+}
+
+.n1-ov-app .n1-table th {
+	background: var(--n1-ov-subtle);
+	color: var(--n1-ov-text-muted);
+	border-bottom: 1px solid var(--n1-ov-border);
+	font-size: 12px;
+	font-weight: 600;
+	padding: 9px 12px;
+}
+
+.n1-ov-app .n1-table td {
+	border-bottom: 1px solid var(--n1-ov-border-soft);
+	color: var(--n1-ov-text);
+	font-size: 13px;
+	padding: 9px 12px;
+}
+
+.n1-ov-app .n1-table tbody tr:hover td {
+	background: var(--n1-ov-subtle);
+}
+
+/* Segmented capsule track for Proxy policy groups & Ops log sources */
+.n1-ov-app .n1-pill-list {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	align-self: flex-start;
+	gap: 4px;
+	padding: 4px;
+	border-radius: 10px;
+	background: var(--n1-ov-nav-track);
+	max-width: 100%;
+}
+
+.n1-ov-app .n1-seg-btn {
+	min-height: 30px;
+	padding: 4px 12px;
+	border-radius: 7px;
+	border: 0;
+	background: transparent;
+	color: var(--n1-ov-text-muted);
+	font-size: 12.5px;
+	font-weight: 500;
+	box-shadow: none;
+}
+
+.n1-ov-app .n1-seg-btn:not(.is-active):hover {
+	background: rgba(255, 255, 255, 0.65);
+	color: var(--n1-ov-text);
+	border-color: transparent;
+}
+
+[data-darkmode="true"] .n1-ov-app .n1-seg-btn:not(.is-active):hover,
+[data-theme="dark"] .n1-ov-app .n1-seg-btn:not(.is-active):hover {
+	background: rgba(255, 255, 255, 0.08);
+}
+
+.n1-ov-app .n1-seg-btn.is-active,
+.n1-ov-app .n1-seg-btn[aria-pressed="true"] {
+	background: var(--n1-ov-card);
+	color: var(--n1-ov-blue-text);
+	font-weight: 600;
+	box-shadow: var(--n1-ov-nav-shadow);
+}
+
+.n1-ov-app .n1-node-card {
+	background: var(--n1-ov-card);
+	border: 1px solid var(--n1-ov-border);
+	border-radius: 10px;
+	padding: 12px 13px;
+	box-shadow: var(--n1-ov-shadow);
+}
+
+.n1-ov-app .n1-node-card:hover {
+	border-color: var(--n1-ov-border-btn);
+	box-shadow: var(--n1-ov-shadow-hover);
+}
+
+.n1-ov-app .n1-node-card.is-active {
+	border-color: var(--n1-ov-primary);
+	background: var(--n1-ov-blue-bg);
+	box-shadow: 0 0 0 1px var(--n1-ov-primary);
+}
+
+.n1-ov-app .n1-endpoint-row {
+	background: var(--n1-ov-card);
+	border: 1px solid var(--n1-ov-border);
+	border-radius: 8px;
+	padding: 9px 12px;
+}
+
+.n1-ov-app .n1-log {
+	background: var(--n1-ov-subtle);
+	border: 1px solid var(--n1-ov-border);
+	border-radius: 10px;
+	padding: 12px 14px;
+	color: var(--n1-ov-text);
+	font-size: 12px;
+	line-height: 1.6;
+}
+
+.n1-ov-app .n1-details {
+	background: var(--n1-ov-subtle);
+	border: 1px solid var(--n1-ov-border);
+	border-radius: 10px;
+	padding: 12px 16px;
+}
+
+.n1-ov-app .n1-doctor-item {
+	background: var(--n1-ov-subtle);
+	border: 1px solid var(--n1-ov-border);
+	border-inline-start-width: 3px;
+	border-radius: 10px;
+}
+
+/* Switch inside device table */
+.n1-ov-app .n1-switch-btn {
+	min-height: 28px;
+	padding: 2px 10px 2px 4px;
+	font-size: 11.5px;
+}
+
+/* Cron schedule rows */
+.n1-ov-cron-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 14px;
+}
+
+.n1-ov-cron-fields {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+@media (max-width: 1180px) {
+	.n1-ov-topbar-inner {
+		padding: 10px 16px;
+		gap: 10px;
+	}
+	.n1-ov-brand-title {
+		font-size: 14px;
+	}
+	.n1-ov-nav-item {
+		padding: 6px 8px;
+		font-size: 12px;
+	}
+	.n1-ov-meta-pill {
+		padding: 0 9px;
+		font-size: 11.5px;
+	}
 }
 
 @media (max-width: 720px) {
@@ -3631,5 +4193,11 @@ button.n1-ov-meta-pill:hover {
 	}
 	.n1-ov-svc-switches {
 		justify-content: flex-start;
+	}
+	.n1-ov-svc-strip-extra {
+		margin-inline-start: 0;
+	}
+	.n1-ov-app .n1-section {
+		padding: 14px 14px;
 	}
 }

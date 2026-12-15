@@ -9,10 +9,59 @@
  */
 
 var CTL = '/usr/libexec/n1-netstack-ctl';
-var CSS_VER = '20261214b';
+var CSS_VER = '20261214e';
 var _uidSeq = 0;
 
 var SVG_NS = 'http://www.w3.org/2000/svg';
+
+var NAV_TABS = [
+	{ id: 'overview', label: '总览与自启' },
+	{ id: 'dns',      label: 'DNS 与分流' },
+	{ id: 'proxy',    label: '代理与透明转发' },
+	{ id: 'magpie',   label: 'Magpie 网关' },
+	{ id: 'tunnel',   label: '隧道与组网' },
+	{ id: 'ops',      label: '运维与日志' }
+];
+
+var OV_ICON_SVGS = {
+	router:
+		'<rect x="3" y="14" width="18" height="6" rx="2"/>' +
+		'<path d="M6.5 17h.01M10 17h.01M15 17h2"/>' +
+		'<path d="M16 14V7"/>' +
+		'<path d="M13 6.5a4.5 4.5 0 0 1 6 0"/>' +
+		'<path d="M10.8 4.2a7.5 7.5 0 0 1 10.4 0"/>',
+	'check-circle':
+		'<circle cx="12" cy="12" r="9"/>' +
+		'<path d="M8.5 12.2l2.3 2.3 4.7-4.8"/>',
+	'svc-mosdns':
+		'<path d="M6.5 18h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 8.5 3.8 3.8 0 0 0 6.5 18z"/>' +
+		'<text x="12" y="15.1" text-anchor="middle" font-size="5.6" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui, sans-serif">DNS</text>',
+	'svc-mihomo':
+		'<path d="M5 10V5.5L8.5 8h7L19 5.5V10a7 7 0 0 1-14 0z"/>' +
+		'<circle cx="9.5" cy="12.5" r="0.9" fill="currentColor" stroke="none"/>' +
+		'<circle cx="14.5" cy="12.5" r="0.9" fill="currentColor" stroke="none"/>' +
+		'<path d="M10.5 15.2c1 .7 2 .7 3 0"/>',
+	'svc-tproxy':
+		'<path d="M12 3l2.1 6.4L20.5 12l-6.4 2.6L12 21l-2.1-6.4L3.5 12l6.4-2.6L12 3z"/>',
+	'svc-magpie':
+		'<rect x="6" y="6" width="12" height="12" rx="2.5"/>' +
+		'<path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>' +
+		'<text x="12" y="14.1" text-anchor="middle" font-size="6.4" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui, sans-serif">AI</text>',
+	'svc-cloud':
+		'<path d="M17.5 18H8.5a5.5 5.5 0 1 1 5.2-7.3h1.3A3.7 3.7 0 1 1 17.5 18z"/>',
+	'svc-mesh':
+		'<circle cx="12" cy="5.5" r="2.2"/>' +
+		'<circle cx="6" cy="17.5" r="2.2"/>' +
+		'<circle cx="18" cy="17.5" r="2.2"/>' +
+		'<path d="M10.8 7.4L7.2 15.6M13.2 7.4l3.6 8.2M8.2 17.5h7.6"/>',
+	gauge:
+		'<path d="M4.6 16.5a8.5 8.5 0 1 1 14.8 0"/>' +
+		'<path d="M12 13l3.2-3.2"/>' +
+		'<circle cx="12" cy="13.5" r="1.2" fill="currentColor" stroke="none"/>',
+	monitor:
+		'<rect x="3" y="4.5" width="18" height="12" rx="2"/>' +
+		'<path d="M8.5 20h7M12 16.5V20"/>'
+};
 
 var ICON_PATHS = {
 	activity:      ['M22 12h-4l-3 9L9 3l-3 9H2'],
@@ -76,6 +125,32 @@ function makeSvgIcon(name, size) {
 	return span;
 }
 
+function makeOvIcon(name, size) {
+	var px = size || 16;
+	var inner = OV_ICON_SVGS[name];
+	if (!inner) return makeSvgIcon(name, px);
+	var svg = document.createElementNS(SVG_NS, 'svg');
+	svg.setAttribute('viewBox', '0 0 24 24');
+	svg.setAttribute('width', String(px));
+	svg.setAttribute('height', String(px));
+	svg.setAttribute('aria-hidden', 'true');
+	svg.setAttribute('focusable', 'false');
+	svg.innerHTML = inner;
+
+	var span = document.createElement('span');
+	span.className = 'n1-icon';
+	span.style.fontSize = px + 'px';
+	span.setAttribute('aria-hidden', 'true');
+	span.appendChild(svg);
+	return span;
+}
+
+function getTabHref(sub) {
+	if (typeof L !== 'undefined' && typeof L.url === 'function')
+		return L.url('admin/services/n1-netstack/' + sub);
+	return '/cgi-bin/luci/admin/services/n1-netstack/' + sub;
+}
+
 function getFocusable(root) {
 	if (!root) return [];
 	var list = root.querySelectorAll(
@@ -120,6 +195,7 @@ var _activeModal = null;
 
 return baseclass.extend({
 	CTL: CTL,
+	NAV_TABS: NAV_TABS,
 
 	uid: function(prefix) {
 		_uidSeq += 1;
@@ -128,6 +204,14 @@ return baseclass.extend({
 
 	icon: function(name, size) {
 		return makeSvgIcon(name, size);
+	},
+
+	ovIcon: function(name, size) {
+		return makeOvIcon(name, size);
+	},
+
+	tabHref: function(sub) {
+		return getTabHref(sub);
 	},
 
 	call: function(cmd, args) {
@@ -172,33 +256,363 @@ return baseclass.extend({
 		mosdns: {
 			title: 'mosdns',
 			subtitle: 'DNS 分流与双缓存',
+			icon: 'svc-mosdns',
 			stopWarn: '停止 mosdns 会中断局域网内全部设备的 DNS 解析。你可以随时在此重新启动它。'
 		},
 		mihomo: {
 			title: 'mihomo',
 			subtitle: '代理内核与策略组',
+			icon: 'svc-mihomo',
 			stopWarn: '停止 mihomo 会中断 7890 混合代理和 7893 透明代理的境外转发。你可以随时重新启动。'
 		},
 		'n1-tproxy': {
 			title: 'n1-tproxy',
 			subtitle: 'nftables 透明转发',
+			icon: 'svc-tproxy',
 			stopWarn: '停止 n1-tproxy 会卸载 nftables 透明代理规则，局域网设备将不再自动透明转发境外流量。'
 		},
 		magpie: {
 			title: 'magpie',
 			subtitle: '本机 AI 模型网关',
+			icon: 'svc-magpie',
 			stopWarn: '停止 magpie 会中断 3425 模型网关 API 及 3430 Web 控制台（含公网入口）。'
 		},
 		cloudflared: {
 			title: 'cloudflared',
 			subtitle: 'Cloudflare 隧道',
+			icon: 'svc-cloud',
 			stopWarn: '停止 cloudflared 会断开公网域名穿透入口，局域网内直连不受影响。'
 		},
 		tailscale: {
 			title: 'tailscale',
 			subtitle: 'Tailscale 远程组网',
+			icon: 'svc-mesh',
 			stopWarn: '停止 tailscale 会断开 100.x 远程组网连接，局域网访问不受影响。'
 		}
+	},
+
+	/*
+	 * 统一共享顶栏与分段胶囊 6 Tab 导航（全部 6 个视图共用，切换 Tab 像素级一致）
+	 */
+	renderShellHeader: function(activeTab, opts) {
+		opts = opts || {};
+		var brandStatusText = E('span', {}, opts.statusText || '在线');
+		var brandStatus = E('span', {
+			'class': 'n1-ov-brand-status' + (opts.statusLevel === 'warn' ? ' is-warn' : (opts.statusLevel === 'bad' ? ' is-bad' : ''))
+		}, [
+			E('span', { 'class': 'n1-ov-status-dot', 'aria-hidden': 'true' }),
+			brandStatusText
+		]);
+
+		var refreshIcon = null;
+		var refreshBtn = null;
+		var metaPill = null;
+		var rightNodes = [];
+
+		if (Array.isArray(opts.rightPills)) {
+			rightNodes = opts.rightPills;
+		}
+		else {
+			if (typeof opts.onRefresh === 'function') {
+				refreshIcon = makeSvgIcon('refresh', 13);
+				refreshBtn = E('button', {
+					'type': 'button',
+					'class': 'n1-ov-meta-pill',
+					'aria-label': opts.refreshLabel || '刷新当前页面状态',
+					'click': function() { opts.onRefresh(); }
+				}, [ refreshIcon, E('span', {}, opts.refreshText || '刷新数据') ]);
+				rightNodes.push(refreshBtn);
+			}
+			if (opts.metaPillText !== false) {
+				metaPill = E('span', {
+					'class': 'n1-ov-meta-pill',
+					'aria-label': opts.metaPillAria || '模块状态摘要'
+				}, opts.metaPillText || 'OpenWrt N1');
+				rightNodes.push(metaPill);
+			}
+		}
+
+		var rightWrap = E('div', { 'class': 'n1-ov-topbar-right' }, rightNodes);
+
+		var topBar = E('header', { 'class': 'n1-ov-topbar' }, [
+			E('div', { 'class': 'n1-ov-topbar-inner' }, [
+				E('div', { 'class': 'n1-ov-brand' }, [
+					E('span', { 'class': 'n1-ov-brand-icon', 'aria-hidden': 'true' }, [ makeOvIcon('router', 24) ]),
+					E('div', { 'class': 'n1-ov-brand-text' }, [
+						E('h1', { 'class': 'n1-ov-brand-title' }, 'N1 旁路由实时监控台'),
+						brandStatus
+					])
+				]),
+				E('nav', { 'class': 'n1-ov-nav', 'aria-label': 'N1 旁路由功能导航' }, NAV_TABS.map(function(t) {
+					var isCur = (t.id === activeTab);
+					var attrs = {
+						'class': 'n1-ov-nav-item' + (isCur ? ' is-active' : ''),
+						'href': getTabHref(t.id)
+					};
+					if (isCur) attrs['aria-current'] = 'page';
+					return E('a', attrs, t.label);
+				})),
+				rightWrap
+			])
+		]);
+
+		return {
+			el: topBar,
+			brandStatus: brandStatus,
+			brandStatusText: brandStatusText,
+			rightWrap: rightWrap,
+			refreshBtn: refreshBtn,
+			refreshIcon: refreshIcon,
+			metaPill: metaPill,
+			setStatus: function(level, text) {
+				brandStatus.className = 'n1-ov-brand-status' + (level === 'warn' ? ' is-warn' : (level === 'bad' ? ' is-bad' : ''));
+				if (typeof text === 'string') brandStatusText.textContent = text;
+			},
+			setMetaPill: function(text) {
+				if (metaPill && typeof text === 'string') metaPill.textContent = text;
+			}
+		};
+	},
+
+	/*
+	 * 统一设计稿实心药丸开关（绿色 运行中 ○ / 蓝色 ○ 自开启），role="switch" + aria-checked
+	 */
+	makePillSwitch: function(opts) {
+		opts = opts || {};
+		var checked = !!opts.initial;
+		var labelEl = E('span', { 'class': 'n1-ov-pill-sw-label' }, '');
+		var knobEl = E('span', { 'class': 'n1-ov-pill-sw-knob', 'aria-hidden': 'true' });
+
+		var btn = E('button', {
+			'type': 'button',
+			'role': 'switch',
+			'aria-checked': checked ? 'true' : 'false',
+			'class': 'n1-ov-pill-sw ' + (opts.kindClass || 'is-run')
+		}, [ labelEl, knobEl ]);
+
+		var setChecked = function(next) {
+			checked = !!next;
+			var txt = checked ? (opts.onLabel || '已开启') : (opts.offLabel || '已关闭');
+			btn.setAttribute('aria-checked', checked ? 'true' : 'false');
+			labelEl.textContent = txt;
+			if (opts.ariaLabel)
+				btn.setAttribute('aria-label', opts.ariaLabel + '：' + txt);
+		};
+
+		btn.addEventListener('click', function() {
+			if (btn.disabled) return;
+			if (typeof opts.onToggle === 'function')
+				opts.onToggle(!checked, setChecked, btn);
+		});
+
+		setChecked(checked);
+
+		return {
+			el: btn,
+			setChecked: setChecked,
+			isChecked: function() { return checked; },
+			setDisabled: function(dis) { btn.disabled = !!dis; }
+		};
+	},
+
+	/*
+	 * 统一服务双药丸开关组（左侧运行中/已停止 + 右侧自开启/未自启，停止带防误触确认）
+	 */
+	svcDualSwitches: function(svcId, opts) {
+		var self = this;
+		opts = opts || {};
+		var meta = this.SVC_META[svcId] || {
+			title: svcId,
+			subtitle: '',
+			stopWarn: '停止 ' + svcId + ' 后相关功能将暂时不可用。'
+		};
+
+		var runSw = this.makePillSwitch({
+			initial: !!opts.initialRunning,
+			kindClass: 'is-run',
+			onLabel: '运行中',
+			offLabel: '已停止',
+			ariaLabel: meta.title + ' 运行状态',
+			onToggle: function(wantStart, setState, btnEl) {
+				if (wantStart) {
+					btnEl.disabled = true;
+					self.call('svc-start', [ svcId ]).then(function(res) {
+						btnEl.disabled = false;
+						if (!res.ok) {
+							setState(false);
+							self.toast(meta.title + ' 启动失败：' + (res.message || '请查看服务日志'), 'danger');
+						}
+						else {
+							setState(true);
+							self.toast(meta.title + ' 已启动', 'ok');
+						}
+						if (typeof opts.onChanged === 'function')
+							window.setTimeout(opts.onChanged, 1200);
+					});
+				}
+				else {
+					self.confirm(
+						'停止 ' + meta.title + '？',
+						meta.stopWarn,
+						'停止 ' + meta.title,
+						'danger',
+						function() {
+							btnEl.disabled = true;
+							self.call('svc-stop', [ svcId ]).then(function(res) {
+								btnEl.disabled = false;
+								if (!res.ok) {
+									setState(true);
+									self.toast(meta.title + ' 停止失败：' + (res.message || '请查看服务日志'), 'danger');
+								}
+								else {
+									setState(false);
+									self.toast(meta.title + ' 已停止', 'warning');
+								}
+								if (typeof opts.onChanged === 'function')
+									window.setTimeout(opts.onChanged, 1200);
+							});
+						}
+					);
+				}
+			}
+		});
+
+		var autoSw = this.makePillSwitch({
+			initial: !!opts.initialEnabled,
+			kindClass: 'is-auto',
+			onLabel: '自开启',
+			offLabel: '未自启',
+			ariaLabel: meta.title + ' 开机自启',
+			onToggle: function(wantEnable, setState, btnEl) {
+				var act = wantEnable ? 'enable' : 'disable';
+				btnEl.disabled = true;
+				self.call('service-action', [ svcId, act ]).then(function(res) {
+					btnEl.disabled = false;
+					if (!res.ok) {
+						setState(!wantEnable);
+						self.toast(meta.title + ' 自启切换失败：' + (res.message || '请稍后重试'), 'danger');
+					}
+					else {
+						setState(wantEnable);
+						self.toast(meta.title + (wantEnable ? ' 已开启开机自启' : ' 已关闭开机自启'), 'ok');
+					}
+					if (typeof opts.onChanged === 'function')
+						opts.onChanged();
+				});
+			}
+		});
+
+		var wrap = E('div', { 'class': 'n1-ov-svc-switches' }, [ runSw.el, autoSw.el ]);
+
+		return {
+			el: wrap,
+			runSw: runSw,
+			autoSw: autoSw,
+			update: function(st) {
+				st = st || {};
+				runSw.setChecked(!!st.running);
+				autoSw.setChecked(!!st.enabled);
+			}
+		};
+	},
+
+	/*
+	 * 统一模块服务控制卡片（Tabs 2–5 复用，与总览页 3x2 服务卡片保持一致的视觉语法）
+	 */
+	makeServiceStrip: function(svcId, opts) {
+		var self = this;
+		opts = opts || {};
+		var meta = this.SVC_META[svcId] || { title: svcId, subtitle: '', icon: 'server' };
+		var dual = this.svcDualSwitches(svcId, {
+			onChanged: opts.onChanged
+		});
+
+		var pidEl = E('span', { 'class': 'n1-ov-svc-pid' }, '载入中…');
+		var portsWrap = E('div', { 'class': 'n1-ov-svc-ports' });
+		var extraEl = E('span', { 'class': 'n1-ov-svc-strip-extra' }, opts.extraText || '');
+
+		var restartBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-ov-btn n1-ov-btn-sm',
+			'aria-label': '重启 ' + meta.title,
+			'click': function() {
+				self.confirm(
+					'重启 ' + meta.title + '？',
+					'重启 ' + meta.title + (meta.subtitle ? ('（' + meta.subtitle + '）') : '') + '期间，相关连接会短暂中断数秒并自动恢复。',
+					'重启 ' + meta.title,
+					'primary',
+					function() {
+						restartBtn.disabled = true;
+						self.call('service-action', [ svcId, 'restart' ]).then(function(res) {
+							restartBtn.disabled = false;
+							self.toast(res.ok ? (meta.title + ' 已重启') : (meta.title + ' 重启失败：' + (res.message || '请查看服务日志')),
+								res.ok ? 'ok' : 'danger');
+							if (typeof opts.onChanged === 'function')
+								window.setTimeout(opts.onChanged, 1600);
+						});
+					}
+				);
+			}
+		}, [ makeSvgIcon('restart', 13), '重启' ]);
+
+		var card = E('div', { 'class': 'n1-ov-svc-strip', 'aria-label': meta.title + ' 服务控制' }, [
+			E('div', { 'class': 'n1-ov-svc-head' }, [
+				E('div', { 'class': 'n1-ov-svc-id' }, [
+					E('span', { 'class': 'n1-ov-svc-icon', 'aria-hidden': 'true' }, [ makeOvIcon(meta.icon || 'server', 21) ]),
+					E('div', { 'class': 'n1-ov-svc-titles' }, [
+						E('div', { 'class': 'n1-ov-svc-name' }, meta.title),
+						E('div', { 'class': 'n1-ov-svc-desc' }, opts.subtitle || meta.subtitle || '')
+					])
+				]),
+				E('div', { 'class': 'n1-ov-svc-strip-controls' }, [
+					dual.el,
+					restartBtn
+				])
+			]),
+			E('div', { 'class': 'n1-ov-svc-strip-meta' }, [
+				pidEl,
+				portsWrap,
+				extraEl
+			])
+		]);
+
+		return {
+			el: card,
+			dual: dual,
+			update: function(st, extraText) {
+				st = st || {};
+				var isUp = !!st.running;
+				card.className = 'n1-ov-svc-strip ' + (isUp ? 'is-up' : 'is-down');
+				dual.update(st);
+
+				var rssKb = parseInt(st.rss_kb, 10) || 0;
+				if (st.pid) {
+					pidEl.textContent = 'PID ' + st.pid + ' · RSS ' + self.fmtKb(rssKb);
+				}
+				else if (svcId === 'n1-tproxy') {
+					pidEl.textContent = isUp ? '内核 nftables 规则已激活' : 'nftables 规则表未加载';
+				}
+				else {
+					pidEl.textContent = isUp ? '运行中' : '进程未运行';
+				}
+
+				portsWrap.innerHTML = '';
+				var ports = Array.isArray(st.ports) ? st.ports : [];
+				if (ports.length) {
+					ports.forEach(function(p) {
+						var raw = String(p);
+						var label = /^\d+$/.test(raw) ? (':' + raw) : raw.replace(/\(nft\)$/, ' (nft)');
+						portsWrap.appendChild(E('span', { 'class': 'n1-ov-port-chip' }, label));
+					});
+				}
+				else {
+					portsWrap.appendChild(E('span', { 'class': 'n1-muted' }, '无监听端口'));
+				}
+
+				if (typeof extraText === 'string')
+					extraEl.textContent = extraText;
+			}
+		};
 	},
 
 	dashboardCss: function() {
