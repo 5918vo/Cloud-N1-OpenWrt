@@ -5,114 +5,105 @@
 
 /*
  * Tab 1: N1 旁路由实时监控台（总览与自启）
- * 顶部状态栏 + 5 KPI 指标带 + 2x3 服务监控矩阵 + 底部链路拓扑与事件流
+ * 1:1 监控台视觉布局：顶栏分段导航 + 操作栏 + 5 列 KPI + 3x2 服务矩阵 + 双曲线趋势图 & WOL 卡片
  */
 
-var SERVICES = [
-	{ id: 'mosdns',      title: 'mosdns',      desc: 'DNS 分流与双缓存',   tab: 'dns',    icon: 'dns' },
-	{ id: 'mihomo',      title: 'mihomo',      desc: '代理内核与策略组',   tab: 'proxy',  icon: 'shield' },
-	{ id: 'n1-tproxy',   title: 'n1-tproxy',   desc: 'nftables 透明转发',  tab: 'proxy',  icon: 'bolt' },
-	{ id: 'magpie',      title: 'magpie',      desc: '本机 AI 模型网关',   tab: 'magpie', icon: 'sparkles' },
-	{ id: 'cloudflared', title: 'cloudflared', desc: 'Cloudflare 隧道',    tab: 'tunnel', icon: 'cloud' },
-	{ id: 'tailscale',   title: 'tailscale',   desc: 'Tailscale 远程组网', tab: 'tunnel', icon: 'network' }
-];
-
+var CSS_VER = '20261214c';
 var STORAGE_KEY = 'n1_netstack_refresh_sec';
 var TREND_MAX_POINTS = 20;
 var SVG_NS = 'http://www.w3.org/2000/svg';
+var REFRESH_STEPS = [ 5, 10, 30, 0 ];
 
-function fmtRateKb(kbps) {
-	var v = Number(kbps) || 0;
-	if (v >= 1024) return (v / 1024).toFixed(2) + ' MB/s';
-	if (v >= 100) return v.toFixed(0) + ' KB/s';
-	return v.toFixed(1) + ' KB/s';
+var NAV_TABS = [
+	{ id: 'overview', label: '总览与自启' },
+	{ id: 'dns',      label: 'DNS 与分流' },
+	{ id: 'proxy',    label: '代理与透明转发' },
+	{ id: 'magpie',   label: 'Magpie 网关' },
+	{ id: 'tunnel',   label: '隧道与组网' },
+	{ id: 'ops',      label: '运维与日志' }
+];
+
+var SERVICES = [
+	{ id: 'mosdns',      title: 'mosdns',      desc: 'DNS 分流与双缓存',   tab: 'dns',    icon: 'svc-mosdns' },
+	{ id: 'mihomo',      title: 'mihomo',      desc: '代理内核与策略组',   tab: 'proxy',  icon: 'svc-mihomo' },
+	{ id: 'n1-tproxy',   title: 'n1-tproxy',   desc: 'nftables 透明转发',  tab: 'proxy',  icon: 'svc-tproxy' },
+	{ id: 'magpie',      title: 'magpie',      desc: '本机 AI 模型网关',   tab: 'magpie', icon: 'svc-magpie' },
+	{ id: 'cloudflared', title: 'cloudflared', desc: 'Cloudflare 隧道',    tab: 'tunnel', icon: 'svc-cloud' },
+	{ id: 'tailscale',   title: 'tailscale',   desc: 'Tailscale 远程组网', tab: 'tunnel', icon: 'svc-mesh' }
+];
+
+var OV_ICON_SVGS = {
+	router:
+		'<rect x="3" y="14" width="18" height="6" rx="2"/>' +
+		'<path d="M6.5 17h.01M10 17h.01M15 17h2"/>' +
+		'<path d="M16 14V7"/>' +
+		'<path d="M13 6.5a4.5 4.5 0 0 1 6 0"/>' +
+		'<path d="M10.8 4.2a7.5 7.5 0 0 1 10.4 0"/>',
+	'check-circle':
+		'<circle cx="12" cy="12" r="9"/>' +
+		'<path d="M8.5 12.2l2.3 2.3 4.7-4.8"/>',
+	'svc-mosdns':
+		'<path d="M6.5 18h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 8.5 3.8 3.8 0 0 0 6.5 18z"/>' +
+		'<text x="12" y="15.1" text-anchor="middle" font-size="5.6" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui, sans-serif">DNS</text>',
+	'svc-mihomo':
+		'<path d="M5 10V5.5L8.5 8h7L19 5.5V10a7 7 0 0 1-14 0z"/>' +
+		'<circle cx="9.5" cy="12.5" r="0.9" fill="currentColor" stroke="none"/>' +
+		'<circle cx="14.5" cy="12.5" r="0.9" fill="currentColor" stroke="none"/>' +
+		'<path d="M10.5 15.2c1 .7 2 .7 3 0"/>',
+	'svc-tproxy':
+		'<path d="M12 3l2.1 6.4L20.5 12l-6.4 2.6L12 21l-2.1-6.4L3.5 12l6.4-2.6L12 3z"/>',
+	'svc-magpie':
+		'<rect x="6" y="6" width="12" height="12" rx="2.5"/>' +
+		'<path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>' +
+		'<text x="12" y="14.1" text-anchor="middle" font-size="6.4" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui, sans-serif">AI</text>',
+	'svc-cloud':
+		'<path d="M17.5 18H8.5a5.5 5.5 0 1 1 5.2-7.3h1.3A3.7 3.7 0 1 1 17.5 18z"/>',
+	'svc-mesh':
+		'<circle cx="12" cy="5.5" r="2.2"/>' +
+		'<circle cx="6" cy="17.5" r="2.2"/>' +
+		'<circle cx="18" cy="17.5" r="2.2"/>' +
+		'<path d="M10.8 7.4L7.2 15.6M13.2 7.4l3.6 8.2M8.2 17.5h7.6"/>',
+	gauge:
+		'<path d="M4.6 16.5a8.5 8.5 0 1 1 14.8 0"/>' +
+		'<path d="M12 13l3.2-3.2"/>' +
+		'<circle cx="12" cy="13.5" r="1.2" fill="currentColor" stroke="none"/>',
+	monitor:
+		'<rect x="3" y="4.5" width="18" height="12" rx="2"/>' +
+		'<path d="M8.5 20h7M12 16.5V20"/>'
+};
+
+function ovIcon(name, size) {
+	var px = size || 16;
+	var inner = OV_ICON_SVGS[name];
+	if (!inner) return n1api.icon(name, px);
+	var svg = document.createElementNS(SVG_NS, 'svg');
+	svg.setAttribute('viewBox', '0 0 24 24');
+	svg.setAttribute('width', String(px));
+	svg.setAttribute('height', String(px));
+	svg.setAttribute('aria-hidden', 'true');
+	svg.setAttribute('focusable', 'false');
+	svg.innerHTML = inner;
+
+	var span = document.createElement('span');
+	span.className = 'n1-icon';
+	span.style.fontSize = px + 'px';
+	span.setAttribute('aria-hidden', 'true');
+	span.appendChild(svg);
+	return span;
 }
 
-function fmtQps(qps) {
-	var v = Number(qps) || 0;
-	if (v >= 100) return v.toFixed(0) + ' q/s';
-	return v.toFixed(1) + ' q/s';
+function overviewCssLink() {
+	var baseHref = (typeof L !== 'undefined' && typeof L.resource === 'function')
+		? L.resource('n1-netstack/dashboard.css')
+		: '/luci-static/resources/n1-netstack/dashboard.css';
+	var href = baseHref + (baseHref.indexOf('?') === -1 ? ('?v=' + CSS_VER) : ('&v=' + CSS_VER));
+	return E('link', { 'rel': 'stylesheet', 'href': href });
 }
 
-function buildSmoothPath(pts) {
-	if (!pts.length) return '';
-	if (pts.length === 1) return 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
-	var d = 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
-	for (var i = 1; i < pts.length; i++) {
-		var p0 = pts[i - 1];
-		var p1 = pts[i];
-		var cx = ((p0.x + p1.x) / 2).toFixed(1);
-		d += ' C ' + cx + ' ' + p0.y.toFixed(1) + ', ' + cx + ' ' + p1.y.toFixed(1) + ', ' + p1.x.toFixed(1) + ' ' + p1.y.toFixed(1);
-	}
-	return d;
-}
-
-function renderTrendSvg(svgEl, seriesList, maxVal, ariaLabel) {
-	while (svgEl.firstChild) svgEl.removeChild(svgEl.firstChild);
-	svgEl.setAttribute('aria-label', ariaLabel || '实时趋势折线图');
-
-	var W = 320;
-	var H = 84;
-	var padL = 4;
-	var padR = 6;
-	var padT = 8;
-	var padB = 6;
-	var plotW = W - padL - padR;
-	var plotH = H - padT - padB;
-	var baseY = padT + plotH;
-
-	// 3 horizontal dashed reference gridlines
-	[ 0, 0.5, 1 ].forEach(function(r) {
-		var y = (padT + plotH * r).toFixed(1);
-		var ln = document.createElementNS(SVG_NS, 'line');
-		ln.setAttribute('x1', String(padL));
-		ln.setAttribute('x2', String(W - padR));
-		ln.setAttribute('y1', y);
-		ln.setAttribute('y2', y);
-		ln.setAttribute('class', 'n1-trend-gridline');
-		svgEl.appendChild(ln);
-	});
-
-	var topScale = Math.max(maxVal || 0, 1);
-
-	seriesList.forEach(function(s) {
-		var vals = s.values || [];
-		if (!vals.length) return;
-		var pts = [];
-		var n = vals.length;
-		for (var i = 0; i < n; i++) {
-			var x = (n === 1) ? (padL + plotW) : (padL + (plotW * i) / (n - 1));
-			var ratio = Math.min(1, Math.max(0, (Number(vals[i]) || 0) / topScale));
-			var y = baseY - ratio * plotH;
-			pts.push({ x: x, y: y });
-		}
-		var lineD = buildSmoothPath(pts);
-
-		if (s.area && pts.length >= 2) {
-			var areaD = lineD
-				+ ' L ' + pts[pts.length - 1].x.toFixed(1) + ' ' + baseY.toFixed(1)
-				+ ' L ' + pts[0].x.toFixed(1) + ' ' + baseY.toFixed(1) + ' Z';
-			var area = document.createElementNS(SVG_NS, 'path');
-			area.setAttribute('d', areaD);
-			area.setAttribute('class', 'n1-trend-area ' + s.cls);
-			svgEl.appendChild(area);
-		}
-
-		if (pts.length >= 2) {
-			var path = document.createElementNS(SVG_NS, 'path');
-			path.setAttribute('d', lineD);
-			path.setAttribute('class', 'n1-trend-line ' + s.cls);
-			svgEl.appendChild(path);
-		}
-
-		var lastPt = pts[pts.length - 1];
-		var dot = document.createElementNS(SVG_NS, 'circle');
-		dot.setAttribute('cx', lastPt.x.toFixed(1));
-		dot.setAttribute('cy', lastPt.y.toFixed(1));
-		dot.setAttribute('r', '3');
-		dot.setAttribute('class', 'n1-trend-dot ' + s.cls);
-		svgEl.appendChild(dot);
-	});
+function tabHref(sub) {
+	if (typeof L !== 'undefined' && typeof L.url === 'function')
+		return L.url('admin/services/n1-netstack/' + sub);
+	return '/cgi-bin/luci/admin/services/n1-netstack/' + sub;
 }
 
 function readRefreshPref() {
@@ -132,16 +123,214 @@ function saveRefreshPref(sec) {
 	catch (e) {}
 }
 
-function slimBarClass(pct) {
-	if (pct >= 85) return 'n1-bar-slim-fill danger';
-	if (pct >= 70) return 'n1-bar-slim-fill warn';
-	return 'n1-bar-slim-fill ok';
+function fmtRefreshLabel(sec) {
+	if (!sec || sec <= 0) return '自动刷新关';
+	return '每 ' + sec + ' 秒刷新';
 }
 
-function tabHref(sub) {
-	if (typeof L !== 'undefined' && typeof L.url === 'function')
-		return L.url('admin/services/n1-netstack/' + sub);
-	return '/cgi-bin/luci/admin/services/n1-netstack/' + sub;
+function fmtCompactUptime(sec) {
+	sec = parseInt(sec, 10) || 0;
+	var d = Math.floor(sec / 86400);
+	var h = Math.floor((sec % 86400) / 3600);
+	var m = Math.floor((sec % 3600) / 60);
+	if (d > 0) return '运行 ' + d + 'd ' + h + 'h';
+	if (h > 0) return '运行 ' + h + 'h ' + m + 'm';
+	return '运行 ' + m + 'm';
+}
+
+function fmtRateKb(kbps) {
+	var v = Number(kbps) || 0;
+	if (v >= 1024) return (v / 1024).toFixed(2) + ' MB/s';
+	if (v >= 100) return v.toFixed(0) + ' KB/s';
+	return v.toFixed(1) + ' KB/s';
+}
+
+function fmtQps(qps) {
+	var v = Number(qps) || 0;
+	if (v >= 100) return v.toFixed(0) + ' q/s';
+	return v.toFixed(1) + ' q/s';
+}
+
+function fmtClockTick(tsMs, withSeconds) {
+	var d = tsMs ? new Date(tsMs) : new Date();
+	var hh = String(d.getHours());
+	var mm = String(d.getMinutes());
+	var ss = String(d.getSeconds());
+	if (hh.length < 2) hh = '0' + hh;
+	if (mm.length < 2) mm = '0' + mm;
+	if (ss.length < 2) ss = '0' + ss;
+	return withSeconds ? (hh + ':' + mm + ':' + ss) : (hh + ':' + mm);
+}
+
+function fmtTsState(state) {
+	var s = String(state || '');
+	if (s === 'Running') return '运行中';
+	if (s === 'Stopped') return '已停止';
+	if (s === 'NeedsLogin') return '待登录';
+	return s || '未知';
+}
+
+function buildSmoothPath(pts) {
+	if (!pts.length) return '';
+	if (pts.length === 1) return 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
+	var d = 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
+	for (var i = 1; i < pts.length; i++) {
+		var p0 = pts[i - 1];
+		var p1 = pts[i];
+		var cx = ((p0.x + p1.x) / 2).toFixed(1);
+		d += ' C ' + cx + ' ' + p0.y.toFixed(1) + ', ' + cx + ' ' + p1.y.toFixed(1) + ', ' + p1.x.toFixed(1) + ' ' + p1.y.toFixed(1);
+	}
+	return d;
+}
+
+function renderOverviewChartSvg(svgEl, seriesList, maxVal, ariaLabel, gradPrefix) {
+	while (svgEl.firstChild) svgEl.removeChild(svgEl.firstChild);
+	svgEl.setAttribute('aria-label', ariaLabel || '实时趋势面积图');
+
+	var W = 560;
+	var H = 132;
+	var padL = 4;
+	var padR = 4;
+	var padT = 10;
+	var padB = 6;
+	var plotW = W - padL - padR;
+	var plotH = H - padT - padB;
+	var baseY = padT + plotH;
+
+	var defs = document.createElementNS(SVG_NS, 'defs');
+	var gradConfigs = [
+		{ id: gradPrefix + '-rx',  color: '#2563eb', topOp: '0.22', botOp: '0.01' },
+		{ id: gradPrefix + '-tx',  color: '#10b981', topOp: '0.18', botOp: '0.01' },
+		{ id: gradPrefix + '-qps', color: '#2563eb', topOp: '0.22', botOp: '0.01' }
+	];
+	gradConfigs.forEach(function(g) {
+		var lg = document.createElementNS(SVG_NS, 'linearGradient');
+		lg.setAttribute('id', g.id);
+		lg.setAttribute('x1', '0');
+		lg.setAttribute('y1', '0');
+		lg.setAttribute('x2', '0');
+		lg.setAttribute('y2', '1');
+
+		var s1 = document.createElementNS(SVG_NS, 'stop');
+		s1.setAttribute('offset', '0%');
+		s1.setAttribute('stop-color', g.color);
+		s1.setAttribute('stop-opacity', g.topOp);
+
+		var s2 = document.createElementNS(SVG_NS, 'stop');
+		s2.setAttribute('offset', '100%');
+		s2.setAttribute('stop-color', g.color);
+		s2.setAttribute('stop-opacity', g.botOp);
+
+		lg.appendChild(s1);
+		lg.appendChild(s2);
+		defs.appendChild(lg);
+	});
+	svgEl.appendChild(defs);
+
+	// 4 clean horizontal dashed gridlines
+	[ 0, 0.333, 0.666, 1 ].forEach(function(r) {
+		var y = (padT + plotH * r).toFixed(1);
+		var ln = document.createElementNS(SVG_NS, 'line');
+		ln.setAttribute('x1', String(padL));
+		ln.setAttribute('x2', String(W - padR));
+		ln.setAttribute('y1', y);
+		ln.setAttribute('y2', y);
+		ln.setAttribute('class', 'n1-ov-chart-gridline');
+		svgEl.appendChild(ln);
+	});
+
+	var topScale = Math.max(maxVal || 0, 1);
+
+	seriesList.forEach(function(s) {
+		var vals = s.values || [];
+		if (!vals.length) return;
+
+		var plotVals = (vals.length === 1) ? [ vals[0], vals[0] ] : vals;
+		var pts = [];
+		var n = plotVals.length;
+		for (var i = 0; i < n; i++) {
+			var x = padL + (plotW * i) / (n - 1);
+			var ratio = Math.min(1, Math.max(0, (Number(plotVals[i]) || 0) / topScale));
+			var y = baseY - ratio * plotH;
+			pts.push({ x: x, y: y });
+		}
+
+		var lineD = buildSmoothPath(pts);
+		var areaD = lineD
+			+ ' L ' + pts[pts.length - 1].x.toFixed(1) + ' ' + baseY.toFixed(1)
+			+ ' L ' + pts[0].x.toFixed(1) + ' ' + baseY.toFixed(1) + ' Z';
+
+		var area = document.createElementNS(SVG_NS, 'path');
+		area.setAttribute('d', areaD);
+		area.setAttribute('fill', 'url(#' + gradPrefix + '-' + s.cls + ')');
+		svgEl.appendChild(area);
+
+		var path = document.createElementNS(SVG_NS, 'path');
+		path.setAttribute('d', lineD);
+		path.setAttribute('class', 'n1-ov-chart-path ' + s.cls);
+		svgEl.appendChild(path);
+	});
+}
+
+function makeOvProgressBar(label, baseVariant) {
+	var fill = E('div', { 'class': 'n1-ov-bar-fill ' + baseVariant, 'style': 'width:0%' });
+	var track = E('div', {
+		'class': 'n1-ov-bar-track',
+		'role': 'progressbar',
+		'aria-label': label,
+		'aria-valuemin': '0',
+		'aria-valuemax': '100',
+		'aria-valuenow': '0'
+	}, [ fill ]);
+	return { track: track, fill: fill, baseVariant: baseVariant };
+}
+
+function setOvProgressBar(bar, pct) {
+	var clamped = Math.min(100, Math.max(0, Math.round(pct || 0)));
+	var visualW = (clamped > 0 && clamped < 2) ? 2 : clamped;
+	var cls = bar.baseVariant;
+	if (clamped >= 88) cls = 'is-danger';
+	else if (clamped >= 75) cls = 'is-warn';
+	bar.fill.style.width = visualW + '%';
+	bar.fill.className = 'n1-ov-bar-fill ' + cls;
+	bar.track.setAttribute('aria-valuenow', String(clamped));
+}
+
+function makePillSwitch(opts) {
+	opts = opts || {};
+	var checked = !!opts.initial;
+	var labelEl = E('span', { 'class': 'n1-ov-pill-sw-label' }, '');
+	var knobEl = E('span', { 'class': 'n1-ov-pill-sw-knob', 'aria-hidden': 'true' });
+
+	var btn = E('button', {
+		'type': 'button',
+		'role': 'switch',
+		'aria-checked': checked ? 'true' : 'false',
+		'class': 'n1-ov-pill-sw ' + (opts.kindClass || 'is-run')
+	}, [ labelEl, knobEl ]);
+
+	var setChecked = function(next) {
+		checked = !!next;
+		var txt = checked ? (opts.onLabel || '已开启') : (opts.offLabel || '已关闭');
+		btn.setAttribute('aria-checked', checked ? 'true' : 'false');
+		labelEl.textContent = txt;
+		if (opts.ariaLabel)
+			btn.setAttribute('aria-label', opts.ariaLabel + '：' + txt);
+	};
+
+	btn.addEventListener('click', function() {
+		if (btn.disabled) return;
+		if (typeof opts.onToggle === 'function')
+			opts.onToggle(!checked, setChecked, btn);
+	});
+
+	setChecked(checked);
+
+	return {
+		el: btn,
+		setChecked: setChecked,
+		isChecked: function() { return checked; }
+	};
 }
 
 function makeHop(title, initSub) {
@@ -166,26 +355,6 @@ function setHopState(hopRef, ok, subText) {
 		hopRef.sub.textContent = subText;
 }
 
-function makeProgressBar(label) {
-	var fill = E('div', { 'class': 'n1-bar-slim-fill', 'style': 'width:0%' });
-	var track = E('div', {
-		'class': 'n1-bar-slim',
-		'role': 'progressbar',
-		'aria-label': label,
-		'aria-valuemin': '0',
-		'aria-valuemax': '100',
-		'aria-valuenow': '0'
-	}, [ fill ]);
-	return { track: track, fill: fill };
-}
-
-function setProgressBar(bar, pct, cls) {
-	var clamped = Math.min(100, Math.max(0, Math.round(pct || 0)));
-	bar.fill.style.width = clamped + '%';
-	bar.fill.className = cls || slimBarClass(clamped);
-	bar.track.setAttribute('aria-valuenow', String(clamped));
-}
-
 return view.extend({
 	data: null,
 	wolData: null,
@@ -194,6 +363,9 @@ return view.extend({
 	refreshSec: 10,
 	prevCounters: null,
 	trendHistory: [],
+	chartMode: 'bw',
+	chartGradId: null,
+	warmupTimer: null,
 
 	load: function() {
 		this.refreshSec = readRefreshPref();
@@ -220,12 +392,23 @@ return view.extend({
 		}
 		this.refreshSec = sec;
 		saveRefreshPref(sec);
+		if (this.refs.refreshPillText)
+			this.refs.refreshPillText.textContent = fmtRefreshLabel(sec);
+		if (this.refs.refreshPillBtn)
+			this.refs.refreshPillBtn.setAttribute('aria-label', '自动刷新频率：' + fmtRefreshLabel(sec) + '（点击切换）');
 		if (sec > 0) {
 			this.pollFn = function() {
 				return self.refresh(false);
 			};
 			poll.add(this.pollFn, sec);
 		}
+	},
+
+	cycleRefreshCadence: function() {
+		var idx = REFRESH_STEPS.indexOf(this.refreshSec);
+		var next = REFRESH_STEPS[(idx + 1) % REFRESH_STEPS.length];
+		this.setupPoll(next);
+		n1api.toast('自动刷新频率已切换为：' + fmtRefreshLabel(next), 'info');
 	},
 
 	refresh: function(showSpin) {
@@ -256,6 +439,7 @@ return view.extend({
 				var dTx = Math.max(0, tx - this.prevCounters.tx);
 				var dQ = Math.max(0, q - this.prevCounters.q);
 				this.trendHistory.push({
+					tsMs: Date.now(),
 					rx: dRx / 1024 / dtSec,
 					tx: dTx / 1024 / dtSec,
 					qps: dQ / dtSec
@@ -266,64 +450,136 @@ return view.extend({
 		}
 
 		this.prevCounters = { rx: rx, tx: tx, q: q, ts_ms: tsMs };
-		this.renderTrends();
+		this.renderTrendChart();
 	},
 
-	renderTrends: function() {
-		if (!this.refs.bwSvg || !this.refs.qpsSvg) return;
+	setChartMode: function(mode) {
+		this.chartMode = (mode === 'dns') ? 'dns' : 'bw';
+		if (this.refs.modeBwBtn) {
+			this.refs.modeBwBtn.className = 'n1-ov-chart-mode-btn' + (this.chartMode === 'bw' ? ' is-active' : '');
+			this.refs.modeBwBtn.setAttribute('aria-pressed', this.chartMode === 'bw' ? 'true' : 'false');
+		}
+		if (this.refs.modeDnsBtn) {
+			this.refs.modeDnsBtn.className = 'n1-ov-chart-mode-btn' + (this.chartMode === 'dns' ? ' is-active' : '');
+			this.refs.modeDnsBtn.setAttribute('aria-pressed', this.chartMode === 'dns' ? 'true' : 'false');
+		}
+		this.renderTrendChart();
+	},
+
+	renderTrendAxis: function(hist) {
+		if (!this.refs.chartXAxis) return;
+		this.refs.chartXAxis.innerHTML = '';
+		var ticks = [];
+		var now = Date.now();
+		var stepMs = (this.refreshSec > 0 ? this.refreshSec : 10) * 1000;
+
+		if (hist.length >= 2) {
+			var spanMs = hist[hist.length - 1].tsMs - hist[0].tsMs;
+			var withSec = (spanMs < 180000);
+			var count = Math.min(6, hist.length);
+			for (var i = 0; i < count; i++) {
+				var idx = Math.round((i * (hist.length - 1)) / (count - 1));
+				ticks.push(fmtClockTick(hist[idx].tsMs, withSec));
+			}
+		}
+		else {
+			var withSecInit = (stepMs * 5 < 180000);
+			for (var k = 5; k >= 0; k--) {
+				ticks.push(fmtClockTick(now - k * stepMs, withSecInit));
+			}
+		}
+
+		ticks.forEach(function(t) {
+			this.refs.chartXAxis.appendChild(E('span', {}, t));
+		}, this);
+	},
+
+	renderTrendChart: function() {
+		if (!this.refs.chartSvg) return;
 		var hist = this.trendHistory || [];
 		var n = hist.length;
+		var isDns = (this.chartMode === 'dns');
+
+		this.refs.chartHeading.textContent = isDns ? 'DNS 实时查询速率 (mosdns)' : 'LAN 实时流量 (br-lan)';
+		this.refs.chartLive.innerHTML = '';
 
 		if (n === 0) {
-			this.refs.bwRxVal.textContent = 'RX —';
-			this.refs.bwTxVal.textContent = 'TX —';
-			this.refs.bwFoot.textContent = '等待下一次刷新采样计算实时带宽（0/' + TREND_MAX_POINTS + ' 点）';
-			renderTrendSvg(this.refs.bwSvg, [], 1, 'LAN 实时带宽趋势图：正在采集首组基线样本');
-
-			this.refs.qpsVal.textContent = '— q/s';
-			this.refs.qpsFoot.textContent = '等待下一次刷新采样计算实时 QPS（0/' + TREND_MAX_POINTS + ' 点）';
-			renderTrendSvg(this.refs.qpsSvg, [], 1, 'DNS 实时 QPS 趋势图：正在采集首组基线样本');
+			if (isDns) {
+				this.refs.chartLive.appendChild(E('span', { 'class': 'n1-ov-chart-live-item' }, [
+					E('span', { 'class': 'n1-ov-line-swatch qps', 'aria-hidden': 'true' }),
+					E('span', {}, 'QPS — (蓝色)')
+				]));
+			}
+			else {
+				this.refs.chartLive.appendChild(E('span', { 'class': 'n1-ov-chart-live-item' }, [
+					E('span', { 'class': 'n1-ov-line-swatch rx', 'aria-hidden': 'true' }),
+					E('span', {}, 'RX — (蓝色)')
+				]));
+				this.refs.chartLive.appendChild(E('span', { 'class': 'n1-ov-chart-live-item' }, [
+					E('span', { 'class': 'n1-ov-line-swatch tx', 'aria-hidden': 'true' }),
+					E('span', {}, 'TX — (绿色)')
+				]));
+			}
+			this.refs.chartHint.style.display = '';
+			this.refs.chartHint.textContent = '正在采集首组实时采样点…';
+			this.refs.chartPeak.textContent = '0/' + TREND_MAX_POINTS + ' 点';
+			renderOverviewChartSvg(this.refs.chartSvg, [], 1, '实时趋势图正在采集基线样本', this.chartGradId);
+			this.renderTrendAxis(hist);
 			return;
 		}
 
-		var rxVals = hist.map(function(p) { return p.rx; });
-		var txVals = hist.map(function(p) { return p.tx; });
-		var qpsVals = hist.map(function(p) { return p.qps; });
+		this.refs.chartHint.style.display = 'none';
 		var last = hist[n - 1];
 
-		var bwPeak = 1;
-		for (var i = 0; i < n; i++) {
-			if (rxVals[i] > bwPeak) bwPeak = rxVals[i];
-			if (txVals[i] > bwPeak) bwPeak = txVals[i];
+		if (isDns) {
+			var qpsVals = hist.map(function(p) { return p.qps; });
+			var qPeak = 1;
+			for (var j = 0; j < n; j++) {
+				if (qpsVals[j] > qPeak) qPeak = qpsVals[j];
+			}
+			this.refs.chartLive.appendChild(E('span', { 'class': 'n1-ov-chart-live-item' }, [
+				E('span', { 'class': 'n1-ov-line-swatch qps', 'aria-hidden': 'true' }),
+				E('span', {}, 'QPS ' + fmtQps(last.qps) + ' (蓝色)')
+			]));
+			this.refs.chartPeak.textContent = '峰值 ' + fmtQps(qPeak) + ' · ' + n + '/' + TREND_MAX_POINTS + ' 点';
+			renderOverviewChartSvg(
+				this.refs.chartSvg,
+				[ { values: qpsVals, cls: 'qps' } ],
+				qPeak * 1.18,
+				'DNS 实时 QPS：当前 ' + fmtQps(last.qps) + '，峰值 ' + fmtQps(qPeak),
+				this.chartGradId
+			);
 		}
-		var qpsPeak = 1;
-		for (var j = 0; j < n; j++) {
-			if (qpsVals[j] > qpsPeak) qpsPeak = qpsVals[j];
+		else {
+			var rxVals = hist.map(function(p) { return p.rx; });
+			var txVals = hist.map(function(p) { return p.tx; });
+			var bwPeak = 1;
+			for (var i = 0; i < n; i++) {
+				if (rxVals[i] > bwPeak) bwPeak = rxVals[i];
+				if (txVals[i] > bwPeak) bwPeak = txVals[i];
+			}
+			this.refs.chartLive.appendChild(E('span', { 'class': 'n1-ov-chart-live-item' }, [
+				E('span', { 'class': 'n1-ov-line-swatch rx', 'aria-hidden': 'true' }),
+				E('span', {}, 'RX ' + fmtRateKb(last.rx) + ' (蓝色)')
+			]));
+			this.refs.chartLive.appendChild(E('span', { 'class': 'n1-ov-chart-live-item' }, [
+				E('span', { 'class': 'n1-ov-line-swatch tx', 'aria-hidden': 'true' }),
+				E('span', {}, 'TX ' + fmtRateKb(last.tx) + ' (绿色)')
+			]));
+			this.refs.chartPeak.textContent = '峰值 ' + fmtRateKb(bwPeak) + ' · ' + n + '/' + TREND_MAX_POINTS + ' 点';
+			renderOverviewChartSvg(
+				this.refs.chartSvg,
+				[
+					{ values: rxVals, cls: 'rx' },
+					{ values: txVals, cls: 'tx' }
+				],
+				bwPeak * 1.18,
+				'LAN 实时流量：RX ' + fmtRateKb(last.rx) + '，TX ' + fmtRateKb(last.tx),
+				this.chartGradId
+			);
 		}
 
-		this.refs.bwRxVal.textContent = 'RX ' + fmtRateKb(last.rx);
-		this.refs.bwTxVal.textContent = 'TX ' + fmtRateKb(last.tx);
-		this.refs.bwFoot.textContent = '峰值 ' + fmtRateKb(bwPeak) + ' · 最近 ' + n + '/' + TREND_MAX_POINTS + ' 采样点（零写盘）';
-		renderTrendSvg(
-			this.refs.bwSvg,
-			[
-				{ values: rxVals, cls: 'rx', area: true },
-				{ values: txVals, cls: 'tx', area: true }
-			],
-			bwPeak * 1.15,
-			'LAN br-lan 实时带宽：当前下行 ' + fmtRateKb(last.rx) + '，上行 ' + fmtRateKb(last.tx) + '，峰值 ' + fmtRateKb(bwPeak)
-		);
-
-		this.refs.qpsVal.textContent = fmtQps(last.qps);
-		this.refs.qpsFoot.textContent = '峰值 ' + fmtQps(qpsPeak) + ' · 最近 ' + n + '/' + TREND_MAX_POINTS + ' 采样点（mosdns）';
-		renderTrendSvg(
-			this.refs.qpsSvg,
-			[
-				{ values: qpsVals, cls: 'qps', area: true }
-			],
-			qpsPeak * 1.15,
-			'DNS 实时 QPS：当前 ' + fmtQps(last.qps) + '，峰值 ' + fmtQps(qpsPeak)
-		);
+		this.renderTrendAxis(hist);
 	},
 
 	renderWolList: function() {
@@ -332,18 +588,18 @@ return view.extend({
 		this.refs.wolList.innerHTML = '';
 
 		var wd = this.wolData || {};
-		if (this.refs.wolMethodPill) {
+		if (this.refs.wolMethodBadge) {
 			if (wd.etherwake_available) {
-				this.refs.wolMethodPill.textContent = 'etherwake 就绪';
-				this.refs.wolMethodPill.className = 'n1-pill ok';
+				this.refs.wolMethodBadge.textContent = 'etherwake 就绪';
+				this.refs.wolMethodBadge.className = 'n1-ov-badge ok';
 			}
 			else if (wd.method === 'lua-udp-broadcast') {
-				this.refs.wolMethodPill.textContent = 'UDP:9 兜底模式';
-				this.refs.wolMethodPill.className = 'n1-pill info';
+				this.refs.wolMethodBadge.textContent = 'UDP:9 就绪';
+				this.refs.wolMethodBadge.className = 'n1-ov-badge info';
 			}
 			else {
-				this.refs.wolMethodPill.textContent = '未就绪';
-				this.refs.wolMethodPill.className = 'n1-pill warn';
+				this.refs.wolMethodBadge.textContent = '未就绪';
+				this.refs.wolMethodBadge.className = 'n1-ov-badge warn';
 			}
 		}
 
@@ -352,46 +608,45 @@ return view.extend({
 			this.refs.wolList.appendChild(n1api.emptyState({
 				icon: 'laptop',
 				title: '暂无已保存的 WOL 主机',
-				desc: '点击右上角「添加主机」登记 MAC 地址，即可一键远程唤醒局域网电脑。'
+				desc: '点击右上角「+ 添加主机」登记 MAC 地址，即可一键远程唤醒局域网设备。'
 			}));
 			return;
 		}
 
 		hosts.forEach(function(h) {
 			var st = String(h.arp_state || 'OFFLINE').toUpperCase();
-			var stPillCls = (st === 'REACHABLE' || st === 'DELAY') ? 'ok' : ((st === 'STALE') ? 'warn' : '');
+			var stCls = (st === 'REACHABLE' || st === 'DELAY') ? 'ok' : ((st === 'STALE') ? 'warn' : '');
 			var stLabel = (st === 'REACHABLE' || st === 'DELAY') ? 'ARP 在线' : ((st === 'STALE') ? '待机/缓存' : '离线');
 
 			var wakeBtn = E('button', {
 				'type': 'button',
-				'class': 'n1-btn n1-btn-primary n1-btn-sm has-icon',
+				'class': 'n1-ov-btn n1-ov-btn-primary n1-ov-btn-sm',
 				'aria-label': '立即唤醒 ' + (h.name || h.mac),
 				'click': function() { self.handleWolWake(h, wakeBtn); }
 			}, [ n1api.icon('power', 13), '立即唤醒' ]);
 
 			var delBtn = E('button', {
 				'type': 'button',
-				'class': 'n1-btn n1-btn-danger-outline n1-btn-sm n1-btn-icon',
+				'class': 'n1-ov-btn-icon-subtle',
+				'title': '删除主机',
 				'aria-label': '删除 WOL 主机 ' + (h.name || h.mac),
 				'click': function() { self.handleWolDelete(h); }
 			}, [ n1api.icon('trash', 13) ]);
 
-			var metaParts = [ E('span', {}, h.mac || '—') ];
-			if (h.ip || h.arp_ip)
-				metaParts.push(E('span', {}, '· ' + (h.ip || h.arp_ip)));
-			if (h.iface)
-				metaParts.push(E('span', {}, '· ' + h.iface));
+			var metaTokens = [ h.mac || '—' ];
+			if (h.ip || h.arp_ip) metaTokens.push(h.ip || h.arp_ip);
+			if (h.iface) metaTokens.push(h.iface);
 
-			self.refs.wolList.appendChild(E('div', { 'class': 'n1-wol-row' }, [
-				E('div', { 'class': 'n1-wol-info' }, [
-					E('div', { 'class': 'n1-wol-name' }, [
-						n1api.icon('laptop', 15),
+			self.refs.wolList.appendChild(E('div', { 'class': 'n1-ov-wol-item' }, [
+				E('div', { 'class': 'n1-ov-wol-left' }, [
+					E('div', { 'class': 'n1-ov-wol-title-row' }, [
+						ovIcon('monitor', 15),
 						E('span', {}, h.name || '未命名主机'),
-						E('span', { 'class': 'n1-pill ' + stPillCls }, stLabel)
+						E('span', { 'class': 'n1-ov-badge ' + stCls }, stLabel)
 					]),
-					E('div', { 'class': 'n1-wol-meta' }, metaParts)
+					E('div', { 'class': 'n1-ov-wol-meta' }, metaTokens.join(' · '))
 				]),
-				E('div', { 'class': 'n1-wol-actions' }, [ wakeBtn, delBtn ])
+				E('div', { 'class': 'n1-ov-wol-right' }, [ wakeBtn, delBtn ])
 			]));
 		});
 	},
@@ -528,7 +783,7 @@ return view.extend({
 
 		if (svcId === 'mosdns') {
 			if (!st.running) return '服务已停止，局域网 DNS 解析不可用';
-			var latStr = (dns.local_latency_ms >= 0) ? (dns.local_latency_ms + ' ms') : '超时';
+			var latStr = (dns.local_latency_ms >= 0) ? ('延迟 ' + dns.local_latency_ms + ' ms') : '探测超时';
 			return '命中率 ' + (typeof dns.hit_rate === 'number' ? dns.hit_rate.toFixed(1) : '0.0')
 				+ '% · ' + n1api.fmtNum(dns.query_total) + ' 次查询 · 本地 53 ' + latStr;
 		}
@@ -541,7 +796,7 @@ return view.extend({
 		if (svcId === 'n1-tproxy') {
 			if (!st.running) return 'nftables n1_tproxy 表未激活';
 			return (prx.tproxy_mode === 'whitelist' ? '白名单模式' : '全屋黑名单模式')
-				+ ' · ' + (prx.tproxy_rules_count || 0) + ' 条链规则 · ' + n1api.fmtNum(prx.tproxy_bypass_cidrs) + ' 国内段';
+				+ ' · ' + (prx.tproxy_rules_count || 0) + ' 条链路规则 · ' + n1api.fmtNum(prx.tproxy_bypass_cidrs) + ' 国内段';
 		}
 		if (svcId === 'magpie') {
 			if (!st.running) return '服务已停止，3425 / 3430 入口不可用';
@@ -561,168 +816,51 @@ return view.extend({
 		return st.detail || (st.running ? '运行正常' : '已停止');
 	},
 
-	applyData: function() {
+	handleRunningToggle: function(svc, wantStart, setState, btnEl) {
 		var self = this;
-		var data = this.data || {};
+		var meta = (n1api.SVC_META && n1api.SVC_META[svc.id]) || {
+			title: svc.title,
+			stopWarn: '停止 ' + svc.title + ' 后相关功能将暂时不可用。'
+		};
 
-		if (!data.ok) {
-			this.refs.errBox.style.display = '';
-			this.refs.errText.textContent = data.message || '无法读取监控数据，请点击刷新重试';
-			return;
-		}
-		this.refs.errBox.style.display = 'none';
-		this.refs.updBadge.style.display = data.update_running ? '' : 'none';
-		this.refs.lastTsText.textContent = data.ts ? data.ts.replace('T', ' ').slice(0, 19) : '—';
-
-		var sys = data.system || {};
-		var dns = data.dns_metrics || {};
-		var prx = data.proxy_metrics || {};
-		var mg = data.magpie_metrics || {};
-		var ts = data.tailscale || {};
-		var topo = data.topology || {};
-
-		// ===== Layer 1: 5 KPI Cards =====
-		var runCnt = (typeof data.running_count === 'number') ? data.running_count : 0;
-		var totCnt = data.total_count || 6;
-		this.refs.kpiHealthVal.textContent = runCnt + ' / ' + totCnt;
-		this.refs.kpiHealthPill.textContent = (runCnt === totCnt) ? '全栈健康' : '存在离线';
-		this.refs.kpiHealthPill.className = 'n1-pill ' + ((runCnt === totCnt) ? 'ok' : (runCnt >= 4 ? 'warn' : 'bad'));
-		this.refs.kpiUptime.textContent = '运行 ' + n1api.fmtUptime(sys.uptime_s) + ' · OpenWrt ' + (data.openwrt || '—');
-		this.refs.kpiLoad.textContent = '负载 1/5/15m：' + (sys.load || '—');
-
-		var memPct = parseInt(sys.mem_pct, 10) || 0;
-		var stPct = parseInt(sys.storage_pct, 10) || 0;
-		var tmpPct = parseInt(sys.tmp_pct, 10) || 0;
-
-		this.refs.memText.textContent = n1api.fmtKb(sys.mem_used_kb) + ' / ' + n1api.fmtKb(sys.mem_total_kb) + ' (' + memPct + '%)';
-		setProgressBar(this.refs.memBar, memPct);
-
-		this.refs.stText.textContent = n1api.fmtKb(sys.storage_used_kb) + ' / ' + n1api.fmtKb(sys.storage_total_kb) + ' (' + stPct + '%)';
-		setProgressBar(this.refs.stBar, stPct);
-
-		this.refs.tmpText.textContent = n1api.fmtKb(sys.tmp_used_kb) + ' / ' + n1api.fmtKb(sys.tmp_total_kb) + ' (' + tmpPct + '%)';
-		setProgressBar(this.refs.tmpBar, tmpPct);
-
-		var hitRate = (typeof dns.hit_rate === 'number') ? dns.hit_rate.toFixed(1) : '0.0';
-		this.refs.kpiDnsVal.textContent = dns.reachable ? (hitRate + '%') : '离线';
-		this.refs.kpiDnsPill.textContent = dns.reachable ? '命中率' : ':9090 不可达';
-		this.refs.kpiDnsPill.className = 'n1-pill ' + (dns.reachable ? 'ok' : 'bad');
-		this.refs.kpiDnsQueries.textContent = '查询 ' + n1api.fmtNum(dns.query_total) + ' · 缓存 ' + n1api.fmtNum(dns.size_current) + ' 条';
-		this.refs.kpiDnsLat.textContent = '本地 53 延迟：' + (dns.local_latency_ms >= 0 ? (dns.local_latency_ms + ' ms') : '探测超时');
-
-		var cfHa = prx.cf_ha_connections || 0;
-		var cfTgt = prx.cf_ha_target || 4;
-		this.refs.kpiProxy7890.textContent = prx.port_7890_ok ? '7890 在线' : '7890 离线';
-		this.refs.kpiProxy7890.className = 'n1-pill ' + (prx.port_7890_ok ? 'ok' : 'bad');
-		this.refs.kpiProxyCf.textContent = cfHa + '/' + cfTgt + ' HA';
-		this.refs.kpiProxyCf.className = 'n1-pill ' + (cfHa >= cfTgt ? 'ok' : (cfHa > 0 ? 'warn' : 'bad'));
-		this.refs.kpiTproxyInfo.textContent = 'n1_tproxy：' + (prx.tproxy_active ? (prx.tproxy_rules_count + ' 条链规则') : '未激活');
-
-		this.refs.kpiMgVal.textContent = (mg.model_count || 0) + ' 模型';
-		this.refs.kpiMgPill.textContent = mg.gateway_ok ? '3425 就绪' : '3425 离线';
-		this.refs.kpiMgPill.className = 'n1-pill ' + (mg.gateway_ok ? 'ok' : 'bad');
-		this.refs.kpiMgUsage.textContent = '调用：今日 ' + n1api.fmtNum(mg.usage_today) + ' / 累计 ' + n1api.fmtNum(mg.usage_total);
-		var tsIp = (ts.ips && ts.ips.length) ? ts.ips[0] : '—';
-		this.refs.kpiTsLine.textContent = 'Tailscale：' + (ts.state || 'unknown') + ' · ' + tsIp;
-
-		// ===== Layer 2: 2x3 Service Monitoring Matrix =====
-		var memTotalKb = parseInt(sys.mem_total_kb, 10) || 1;
-		SERVICES.forEach(function(svc) {
-			var st = (data.services && data.services[svc.id]) || {};
-			var ref = self.refs.cards[svc.id];
-			if (!ref) return;
-
-			var isUp = !!st.running;
-			ref.card.className = 'n1-svc-card ' + (isUp ? 'is-up' : 'is-down');
-			ref.dot.className = 'n1-dot ' + (isUp ? 'ok' : 'bad');
-			ref.runSw.setRunning(isUp);
-			ref.autoSw.setChecked(!!st.enabled);
-
-			var rssKb = parseInt(st.rss_kb, 10) || 0;
-			var rssPct = (isUp && rssKb > 0) ? Math.min(100, Math.max(2, Math.round(rssKb * 100 / memTotalKb))) : 0;
-			var rssLabel = st.pid
-				? ('PID ' + st.pid + ' · RSS ' + n1api.fmtKb(rssKb) + ' (' + ((rssKb * 100 / memTotalKb).toFixed(1)) + '%)')
-				: (svc.id === 'n1-tproxy' ? (isUp ? '内核 nftables 规则表已激活' : 'nft 规则表未加载') : '进程未运行');
-			ref.rssText.textContent = rssLabel;
-			setProgressBar(ref.rssBar, rssPct, (rssPct >= 35) ? 'n1-bar-slim-fill warn' : 'n1-bar-slim-fill');
-
-			ref.portsWrap.innerHTML = '';
-			var ports = Array.isArray(st.ports) ? st.ports : [];
-			if (ports.length) {
-				ports.forEach(function(p) {
-					var label = /^\d+$/.test(String(p)) ? (':' + p) : String(p);
-					ref.portsWrap.appendChild(E('span', { 'class': 'n1-port-badge' }, label));
-				});
-			}
-			else {
-				ref.portsWrap.appendChild(E('span', { 'class': 'n1-muted' }, '无监听端口'));
-			}
-
-			var sumText = self.buildServiceSummary(svc.id, st, data);
-			ref.summary.textContent = sumText;
-			ref.summary.title = sumText;
-		});
-
-		// ===== Layer 3 Left: Main Path Topology =====
-		setHopState(this.refs.topo.lan, true, '192.168.5.x');
-		setHopState(this.refs.topo.mosdns, !!topo.lan_dns_ok,
-			dns.local_latency_ms >= 0 ? (':53 · ' + dns.local_latency_ms + ' ms') : ':53');
-		setHopState(this.refs.topo.tproxy, !!topo.tproxy_ok,
-			prx.tproxy_active ? ('nft · ' + (prx.tproxy_rules_count || 0) + ' 规则') : '未加载');
-		setHopState(this.refs.topo.mihomo, !!topo.mihomo_ok, ':7893 / :7890');
-
-		setHopState(this.refs.topo.pub, !!topo.cf_ok, 'CF Edge');
-		setHopState(this.refs.topo.cf, !!topo.cf_ok, cfHa + '/' + cfTgt + ' HA');
-		setHopState(this.refs.topo.magpie, !!(topo.magpie_gw_ok && topo.magpie_web_ok), ':3425 / :3430');
-
-		// ===== Layer 3 Right: Watchdog Heartbeat + 3 Crons + Recent 8 Events =====
-		var wd = data.watchdog;
-		if (wd && wd.ts) {
-			var allWdOk = (wd.mosdns === 'ok' && wd.mihomo === 'ok' && wd['n1-tproxy'] === 'ok');
-			this.refs.wdTs.textContent = '最近探活：' + wd.ts;
-			this.refs.wdPill.textContent = allWdOk ? '探活正常' : '存在告警';
-			this.refs.wdPill.className = 'n1-pill ' + (allWdOk ? 'ok' : 'warn');
-			this.refs.wdDetail.textContent = 'mosdns=' + wd.mosdns + ' · mihomo=' + wd.mihomo + ' · n1-tproxy=' + wd['n1-tproxy'];
+		if (wantStart) {
+			btnEl.disabled = true;
+			n1api.call('svc-start', [ svc.id ]).then(function(res) {
+				btnEl.disabled = false;
+				if (!res.ok) {
+					setState(false);
+					n1api.toast(meta.title + ' 启动失败：' + (res.message || '请查看服务日志'), 'danger');
+				}
+				else {
+					setState(true);
+					n1api.toast(meta.title + ' 已启动', 'ok');
+				}
+				window.setTimeout(function() { self.refresh(false); }, 1200);
+			});
 		}
 		else {
-			this.refs.wdTs.textContent = '最近探活：暂无记录';
-			this.refs.wdPill.textContent = '未巡检';
-			this.refs.wdPill.className = 'n1-pill warn';
-			this.refs.wdDetail.textContent = '等待 Cron 触发，或点击顶部「运行自检」立即探活';
+			n1api.confirm(
+				'停止 ' + meta.title + '？',
+				meta.stopWarn,
+				'停止 ' + meta.title,
+				'danger',
+				function() {
+					btnEl.disabled = true;
+					n1api.call('svc-stop', [ svc.id ]).then(function(res) {
+						btnEl.disabled = false;
+						if (!res.ok) {
+							setState(true);
+							n1api.toast(meta.title + ' 停止失败：' + (res.message || '请查看服务日志'), 'danger');
+						}
+						else {
+							setState(false);
+							n1api.toast(meta.title + ' 已停止', 'warning');
+						}
+						window.setTimeout(function() { self.refresh(false); }, 1200);
+					});
+				}
+			);
 		}
-
-		this.refs.cronWrap.innerHTML = '';
-		var crons = Array.isArray(data.crons) ? data.crons : [];
-		crons.forEach(function(c) {
-			self.refs.cronWrap.appendChild(E('span', { 'class': 'n1-cron-chip' }, [
-				E('span', { 'class': 'n1-dot ' + (c.enabled ? 'ok' : 'bad'), 'aria-hidden': 'true' }),
-				E('strong', {}, c.label || c.id),
-				E('span', { 'class': 'n1-muted n1-mono' }, c.schedule || '—'),
-				E('span', { 'class': 'n1-sr-only' }, c.enabled ? '已启用' : '已停用')
-			]));
-		});
-
-		var events = Array.isArray(data.recent_events) ? data.recent_events : [];
-		this.refs.eventLog.textContent = events.length ? events.join('\n') : '暂无近期事件记录';
-
-		this.recordTrendSample(data);
-	},
-
-	handleRestartSvc: function(svc) {
-		var self = this;
-		n1api.confirm(
-			'重启 ' + svc.title + '？',
-			'重启 ' + svc.title + '（' + svc.desc + '）期间，相关连接会短暂中断数秒并自动恢复。',
-			'重启 ' + svc.title,
-			'primary',
-			function() {
-				n1api.call('service-action', [ svc.id, 'restart' ]).then(function(res) {
-					n1api.toast(res.ok ? (svc.title + ' 已重启') : (svc.title + ' 重启失败：' + (res.message || '请查看服务日志')),
-						res.ok ? 'ok' : 'danger');
-					window.setTimeout(function() { self.refresh(false); }, 1800);
-				});
-			}
-		);
 	},
 
 	handleAutostartToggle: function(svc, wantEnable, setState, btnEl) {
@@ -741,6 +879,23 @@ return view.extend({
 			}
 			self.refresh(false);
 		});
+	},
+
+	handleRestartSvc: function(svc) {
+		var self = this;
+		n1api.confirm(
+			'重启 ' + svc.title + '？',
+			'重启 ' + svc.title + '（' + svc.desc + '）期间，相关连接会短暂中断数秒并自动恢复。',
+			'重启 ' + svc.title,
+			'primary',
+			function() {
+				n1api.call('service-action', [ svc.id, 'restart' ]).then(function(res) {
+					n1api.toast(res.ok ? (svc.title + ' 已重启') : (svc.title + ' 重启失败：' + (res.message || '请查看服务日志')),
+						res.ok ? 'ok' : 'danger');
+					window.setTimeout(function() { self.refresh(false); }, 1800);
+				});
+			}
+		);
 	},
 
 	handleUpdate: function(ev) {
@@ -772,20 +927,220 @@ return view.extend({
 		var btn = ev.currentTarget;
 		btn.disabled = true;
 		this.refs.speedBadge.textContent = '测速中…';
-		this.refs.speedBadge.className = 'n1-pill info';
+		this.refs.speedBadge.className = 'n1-ov-badge info is-sq';
 		n1api.call('speedtest').then(function(res) {
 			if (res.ok) {
-				self.refs.speedBadge.textContent = '204: ' + res.latency_ms + ' ms';
-				self.refs.speedBadge.className = 'n1-pill ok';
+				self.refs.speedBadge.textContent = '204 ' + res.latency_ms + 'ms';
+				self.refs.speedBadge.className = 'n1-ov-badge ok is-sq';
 			}
 			else {
 				self.refs.speedBadge.textContent = '测速失败';
-				self.refs.speedBadge.className = 'n1-pill bad';
+				self.refs.speedBadge.className = 'n1-ov-badge bad is-sq';
 				n1api.toast(res.message || '代理测速失败，请检查 mihomo 节点状态', 'warning');
 			}
 		}).then(function() {
 			btn.disabled = false;
 		});
+	},
+
+	applyData: function() {
+		var self = this;
+		var data = this.data || {};
+
+		if (!data.ok) {
+			this.refs.errBox.style.display = '';
+			this.refs.errText.textContent = data.message || '无法读取监控数据，请点击刷新重试';
+			this.refs.brandStatus.className = 'n1-ov-brand-status is-bad';
+			this.refs.brandStatusText.textContent = '连接异常';
+			this.refs.svcStateBadge.className = 'n1-ov-badge bad';
+			this.refs.svcStateBadge.textContent = '数据读取失败';
+			return;
+		}
+		this.refs.errBox.style.display = 'none';
+		this.refs.updBadge.style.display = data.update_running ? '' : 'none';
+
+		var sys = data.system || {};
+		var dns = data.dns_metrics || {};
+		var prx = data.proxy_metrics || {};
+		var mg = data.magpie_metrics || {};
+		var ts = data.tailscale || {};
+		var topo = data.topology || {};
+
+		var runCnt = (typeof data.running_count === 'number') ? data.running_count : 0;
+		var totCnt = data.total_count || 6;
+		var allUp = (runCnt === totCnt);
+
+		// Topbar Online Indicator & Uptime Pill
+		if (allUp) {
+			this.refs.brandStatus.className = 'n1-ov-brand-status';
+			this.refs.brandStatusText.textContent = '在线';
+			this.refs.svcStateBadge.className = 'n1-ov-badge ok';
+			this.refs.svcStateBadge.textContent = '服务状态正常';
+		}
+		else if (runCnt >= 4) {
+			this.refs.brandStatus.className = 'n1-ov-brand-status is-warn';
+			this.refs.brandStatusText.textContent = '部分告警';
+			this.refs.svcStateBadge.className = 'n1-ov-badge warn';
+			this.refs.svcStateBadge.textContent = (totCnt - runCnt) + ' 项服务离线';
+		}
+		else {
+			this.refs.brandStatus.className = 'n1-ov-brand-status is-bad';
+			this.refs.brandStatusText.textContent = '离线告警';
+			this.refs.svcStateBadge.className = 'n1-ov-badge bad';
+			this.refs.svcStateBadge.textContent = (totCnt - runCnt) + ' 项服务离线';
+		}
+
+		this.refs.uptimePill.textContent = fmtCompactUptime(sys.uptime_s);
+
+		// ===== KPI 1: 系统健康 =====
+		this.refs.kpiHealthVal.textContent = runCnt + ' / ' + totCnt;
+		this.refs.kpiHealthBadge.textContent = allUp ? '全栈健康' : '存在离线';
+		this.refs.kpiHealthBadge.className = 'n1-ov-badge ' + (allUp ? 'ok' : (runCnt >= 4 ? 'warn' : 'bad'));
+		this.refs.kpiUptime.textContent = '运行 ' + n1api.fmtUptime(sys.uptime_s) + ' · OpenWrt ' + (data.openwrt || '—');
+		var loadStr = (sys.load_1 && sys.load_5 && sys.load_15)
+			? (sys.load_1 + ' / ' + sys.load_5 + ' / ' + sys.load_15)
+			: (sys.load ? String(sys.load).trim().replace(/\s+/g, ' / ') : '—');
+		this.refs.kpiLoad.textContent = '负载 ' + loadStr;
+
+		// ===== KPI 2: 资源水位 =====
+		var memPct = parseInt(sys.mem_pct, 10) || 0;
+		var stPct = parseInt(sys.storage_pct, 10) || 0;
+		var tmpPct = parseInt(sys.tmp_pct, 10) || 0;
+
+		this.refs.memPct.textContent = memPct + '%';
+		this.refs.memDetail.textContent = '(' + n1api.fmtKb(sys.mem_used_kb) + ' / ' + n1api.fmtKb(sys.mem_total_kb) + ')';
+		setOvProgressBar(this.refs.memBar, memPct);
+
+		this.refs.stPct.textContent = stPct + '%';
+		this.refs.stDetail.textContent = '(' + n1api.fmtKb(sys.storage_used_kb) + ' / ' + n1api.fmtKb(sys.storage_total_kb) + ')';
+		setOvProgressBar(this.refs.stBar, stPct);
+
+		this.refs.tmpPct.textContent = tmpPct + '%';
+		this.refs.tmpDetail.textContent = '(' + n1api.fmtKb(sys.tmp_used_kb) + ' / ' + n1api.fmtKb(sys.tmp_total_kb) + ')';
+		setOvProgressBar(this.refs.tmpBar, tmpPct);
+
+		// ===== KPI 3: 全屋 DNS =====
+		var hitRate = (typeof dns.hit_rate === 'number') ? dns.hit_rate.toFixed(1) : '0.0';
+		this.refs.kpiDnsVal.textContent = dns.reachable ? (hitRate + '%') : '离线';
+		this.refs.kpiDnsBadge.textContent = dns.reachable ? '命中率' : ':9090 不可达';
+		this.refs.kpiDnsBadge.className = 'n1-ov-badge ' + (dns.reachable ? 'ok' : 'bad');
+		var dnsLatText = (dns.local_latency_ms >= 0) ? ('延迟 ' + dns.local_latency_ms + ' ms') : '探测超时';
+		this.refs.kpiDnsMeta.textContent = '查询 ' + n1api.fmtNum(dns.query_total) + ' · 本地 53 · ' + dnsLatText;
+
+		// ===== KPI 4: 代理与穿透 =====
+		var cfHa = prx.cf_ha_connections || 0;
+		var cfTgt = prx.cf_ha_target || 4;
+		this.refs.kpiProxyCf.textContent = cfHa + '/' + cfTgt + ' HA';
+		this.refs.kpiProxyCf.className = 'n1-ov-badge ' + (cfHa >= cfTgt ? 'ok' : (cfHa > 0 ? 'warn' : 'bad'));
+		this.refs.kpiProxy7890.textContent = prx.port_7890_ok ? '7890 在线' : '7890 离线';
+		this.refs.kpiProxy7890.className = 'n1-ov-badge is-sq ' + (prx.port_7890_ok ? 'ok' : 'bad');
+		this.refs.kpiTproxyInfo.textContent = 'n1_tproxy: ' + (prx.tproxy_active ? ((prx.tproxy_rules_count || 0) + ' 条链路规则') : '未激活');
+
+		// ===== KPI 5: 网关与组网 =====
+		this.refs.kpiMgVal.textContent = (mg.model_count || 0) + ' 模型';
+		this.refs.kpiMgBadge.textContent = mg.gateway_ok ? '3425 就绪' : '3425 离线';
+		this.refs.kpiMgBadge.className = 'n1-ov-badge ' + (mg.gateway_ok ? 'ok' : 'bad');
+		this.refs.kpiMgMeta.textContent = '今日 ' + n1api.fmtNum(mg.usage_today)
+			+ ' / 累计 ' + n1api.fmtNum(mg.usage_total)
+			+ ' · Tailscale ' + fmtTsState(ts.state);
+
+		// ===== Middle 3x2 Service Cards =====
+		var memTotalKb = parseInt(sys.mem_total_kb, 10) || 1;
+		SERVICES.forEach(function(svc) {
+			var st = (data.services && data.services[svc.id]) || {};
+			var ref = self.refs.cards[svc.id];
+			if (!ref) return;
+
+			var isUp = !!st.running;
+			ref.card.className = 'n1-ov-svc-card ' + (isUp ? 'is-up' : 'is-down');
+			ref.runSw.setChecked(isUp);
+			ref.autoSw.setChecked(!!st.enabled);
+
+			var rssKb = parseInt(st.rss_kb, 10) || 0;
+			var pidText = st.pid
+				? ('PID ' + st.pid + ' · RSS ' + n1api.fmtKb(rssKb) + ' (' + ((rssKb * 100 / memTotalKb).toFixed(1)) + '%)')
+				: (svc.id === 'n1-tproxy' ? (isUp ? '内核 nftables 规则已激活' : 'nftables 规则表未加载') : '进程未运行');
+			ref.pidLine.textContent = pidText;
+
+			ref.portsWrap.innerHTML = '';
+			var ports = Array.isArray(st.ports) ? st.ports : [];
+			if (ports.length) {
+				ports.forEach(function(p) {
+					var raw = String(p);
+					var label = /^\d+$/.test(raw) ? (':' + raw) : raw.replace(/\(nft\)$/, ' (nft)');
+					ref.portsWrap.appendChild(E('span', { 'class': 'n1-ov-port-chip' }, label));
+				});
+			}
+			else {
+				ref.portsWrap.appendChild(E('span', { 'class': 'n1-muted' }, '无监听端口'));
+			}
+
+			var sumText = self.buildServiceSummary(svc.id, st, data);
+			ref.summary.textContent = sumText;
+			ref.summary.title = sumText;
+		});
+
+		// ===== Collapsible Diagnostics (Topology + Watchdog + Crons + Events) =====
+		var topoHops = [
+			true,
+			!!topo.lan_dns_ok,
+			!!topo.tproxy_ok,
+			!!topo.mihomo_ok,
+			!!topo.cf_ok,
+			!!topo.cf_ok,
+			!!(topo.magpie_gw_ok && topo.magpie_web_ok)
+		];
+		var topoOkCount = topoHops.filter(Boolean).length;
+		this.refs.diagTopoBadge.textContent = topoOkCount + '/7 链路正常';
+		this.refs.diagTopoBadge.className = 'n1-ov-badge ' + (topoOkCount === 7 ? 'ok' : 'warn');
+
+		setHopState(this.refs.topo.lan, true, '192.168.5.x');
+		setHopState(this.refs.topo.mosdns, !!topo.lan_dns_ok,
+			dns.local_latency_ms >= 0 ? (':53 · ' + dns.local_latency_ms + ' ms') : ':53');
+		setHopState(this.refs.topo.tproxy, !!topo.tproxy_ok,
+			prx.tproxy_active ? ('nft · ' + (prx.tproxy_rules_count || 0) + ' 规则') : '未加载');
+		setHopState(this.refs.topo.mihomo, !!topo.mihomo_ok, ':7893 / :7890');
+		setHopState(this.refs.topo.pub, !!topo.cf_ok, 'CF Edge');
+		setHopState(this.refs.topo.cf, !!topo.cf_ok, cfHa + '/' + cfTgt + ' HA');
+		setHopState(this.refs.topo.magpie, !!(topo.magpie_gw_ok && topo.magpie_web_ok), ':3425 / :3430');
+
+		var wd = data.watchdog;
+		if (wd && wd.ts) {
+			var allWdOk = (wd.mosdns === 'ok' && wd.mihomo === 'ok' && wd['n1-tproxy'] === 'ok');
+			this.refs.wdTs.textContent = '最近探活：' + wd.ts;
+			this.refs.wdPill.textContent = allWdOk ? '探活正常' : '存在告警';
+			this.refs.wdPill.className = 'n1-ov-badge ' + (allWdOk ? 'ok' : 'warn');
+			this.refs.diagWdBadge.textContent = allWdOk ? 'Watchdog 探活正常' : 'Watchdog 告警';
+			this.refs.diagWdBadge.className = 'n1-ov-badge ' + (allWdOk ? 'ok' : 'warn');
+			this.refs.wdDetail.textContent = 'mosdns=' + wd.mosdns + ' · mihomo=' + wd.mihomo + ' · n1-tproxy=' + wd['n1-tproxy'];
+		}
+		else {
+			this.refs.wdTs.textContent = '最近探活：暂无记录';
+			this.refs.wdPill.textContent = '未巡检';
+			this.refs.wdPill.className = 'n1-ov-badge warn';
+			this.refs.diagWdBadge.textContent = 'Watchdog 未巡检';
+			this.refs.diagWdBadge.className = 'n1-ov-badge warn';
+			this.refs.wdDetail.textContent = '等待 Cron 触发，或点击上方「运行自检」立即探活';
+		}
+
+		this.refs.cronWrap.innerHTML = '';
+		var crons = Array.isArray(data.crons) ? data.crons : [];
+		var cronEnabled = 0;
+		crons.forEach(function(c) {
+			if (c.enabled) cronEnabled++;
+			self.refs.cronWrap.appendChild(E('span', { 'class': 'n1-cron-chip' }, [
+				E('span', { 'class': 'n1-dot ' + (c.enabled ? 'ok' : 'bad'), 'aria-hidden': 'true' }),
+				E('strong', {}, c.label || c.id),
+				E('span', { 'class': 'n1-muted n1-mono' }, c.schedule || '—'),
+				E('span', { 'class': 'n1-sr-only' }, c.enabled ? '已启用' : '已停用')
+			]));
+		});
+		this.refs.diagCronBadge.textContent = cronEnabled + '/' + crons.length + ' 定时任务';
+
+		var events = Array.isArray(data.recent_events) ? data.recent_events : [];
+		this.refs.eventLog.textContent = events.length ? events.join('\n') : '暂无近期事件记录';
+
+		this.recordTrendSample(data);
 	},
 
 	render: function(initial) {
@@ -798,9 +1153,16 @@ return view.extend({
 			this.data = initial || {};
 			this.wolData = {};
 		}
+
 		this.refs = { cards: {}, topo: {} };
 		this.prevCounters = null;
 		this.trendHistory = [];
+		this.chartMode = 'bw';
+		this.chartGradId = n1api.uid('ovgrad');
+		if (this.warmupTimer) {
+			window.clearTimeout(this.warmupTimer);
+			this.warmupTimer = null;
+		}
 
 		this.refs.doctorPanel = n1api.createDoctorPanel({ collapsible: true });
 
@@ -809,186 +1171,258 @@ return view.extend({
 			n1api.icon('error', 16),
 			this.refs.errText
 		]);
-		this.refs.updBadge = E('span', { 'class': 'n1-pill warn', 'style': 'display:none' }, '规则更新中');
-		this.refs.lastTsText = E('span', {}, '—');
-		this.refs.lastTs = E('span', { 'class': 'n1-dash-ts', 'aria-live': 'polite' }, [
-			n1api.icon('clock', 14),
-			this.refs.lastTsText
+
+		// ===== 1. Top Integrated Console Bar =====
+		this.refs.brandStatusText = E('span', {}, '在线');
+		this.refs.brandStatus = E('span', { 'class': 'n1-ov-brand-status' }, [
+			E('span', { 'class': 'n1-ov-status-dot', 'aria-hidden': 'true' }),
+			this.refs.brandStatusText
 		]);
 
-		// KPI 1 refs
-		this.refs.kpiHealthVal = E('div', { 'class': 'n1-kpi-val' }, '— / 6');
-		this.refs.kpiHealthPill = E('span', { 'class': 'n1-pill' }, '载入中');
-		this.refs.kpiUptime = E('div', {}, '运行：—');
-		this.refs.kpiLoad = E('div', { 'class': 'n1-num' }, '负载：—');
+		this.refs.refreshPillText = E('span', {}, fmtRefreshLabel(this.refreshSec));
+		this.refs.refreshPillBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-ov-meta-pill',
+			'title': '点击切换自动刷新频率（5s / 10s / 30s / 关闭）',
+			'aria-label': '自动刷新频率：' + fmtRefreshLabel(this.refreshSec) + '（点击切换）',
+			'click': function() { self.cycleRefreshCadence(); }
+		}, [ n1api.icon('refresh', 13), this.refs.refreshPillText ]);
 
-		// KPI 2 refs
-		this.refs.memText = E('span', { 'class': 'n1-mono' }, '—');
-		this.refs.memBar = makeProgressBar('内存占用率');
-		this.refs.stText = E('span', { 'class': 'n1-mono' }, '—');
-		this.refs.stBar = makeProgressBar('/mnt/mmcblk2p4 存储占用率');
-		this.refs.tmpText = E('span', { 'class': 'n1-mono' }, '—');
-		this.refs.tmpBar = makeProgressBar('/tmp 临时存储占用率');
+		this.refs.uptimePill = E('span', { 'class': 'n1-ov-meta-pill', 'aria-label': '路由器运行时长' }, '运行 —');
 
-		// KPI 3 refs
-		this.refs.kpiDnsVal = E('div', { 'class': 'n1-kpi-val' }, '—%');
-		this.refs.kpiDnsPill = E('span', { 'class': 'n1-pill' }, '载入中');
-		this.refs.kpiDnsQueries = E('div', { 'class': 'n1-num' }, '查询：—');
-		this.refs.kpiDnsLat = E('div', { 'class': 'n1-num' }, '本地 53 延迟：—');
-
-		// KPI 4 refs
-		this.refs.kpiProxy7890 = E('span', { 'class': 'n1-pill' }, '7890 —');
-		this.refs.kpiProxyCf = E('span', { 'class': 'n1-pill' }, '—/4 HA');
-		this.refs.kpiTproxyInfo = E('div', { 'class': 'n1-num' }, 'n1_tproxy：—');
-		this.refs.speedBadge = E('span', { 'class': 'n1-pill info' }, '204 未测');
-
-		// KPI 5 refs
-		this.refs.kpiMgVal = E('div', { 'class': 'n1-kpi-val' }, '— 模型');
-		this.refs.kpiMgPill = E('span', { 'class': 'n1-pill' }, '载入中');
-		this.refs.kpiMgUsage = E('div', { 'class': 'n1-num' }, '调用：—');
-		this.refs.kpiTsLine = E('div', { 'class': 'n1-num' }, 'Tailscale：—');
-
-		var refreshSelectId = n1api.uid('refresh');
-		var refreshSelect = E('select', {
-			'id': refreshSelectId,
-			'class': 'n1-select n1-select-auto',
-			'aria-label': '自动刷新频率',
-			'change': function(ev) {
-				self.setupPoll(parseInt(ev.target.value, 10) || 0);
-			}
-		}, [
-			E('option', { 'value': '5',  'selected': this.refreshSec === 5  ? 'selected' : null }, '每 5 秒刷新'),
-			E('option', { 'value': '10', 'selected': this.refreshSec === 10 ? 'selected' : null }, '每 10 秒刷新'),
-			E('option', { 'value': '30', 'selected': this.refreshSec === 30 ? 'selected' : null }, '每 30 秒刷新'),
-			E('option', { 'value': '0',  'selected': this.refreshSec === 0  ? 'selected' : null }, '暂停自动刷新')
-		]);
-
-		this.refs.refreshIcon = n1api.icon('refresh', 15);
-
-		// ===== Layer 1: Top 5 KPI Cards =====
-		var kpiGrid = E('section', { 'class': 'n1-kpi-grid', 'aria-label': '核心指标总览' }, [
-			E('div', { 'class': 'n1-kpi-card' }, [
-				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('activity', 14), '系统健康' ]),
-					this.refs.kpiHealthPill
-				]),
-				this.refs.kpiHealthVal,
-				E('div', { 'class': 'n1-kpi-sub' }, [
-					this.refs.kpiUptime,
-					this.refs.kpiLoad
-				])
-			]),
-			E('div', { 'class': 'n1-kpi-card' }, [
-				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('server', 14), '资源水位' ])
-				]),
-				E('div', { 'class': 'n1-res-list' }, [
-					E('div', { 'class': 'n1-res-item' }, [
-						E('div', { 'class': 'n1-res-head' }, [ E('span', {}, '内存'), this.refs.memText ]),
-						this.refs.memBar.track
-					]),
-					E('div', { 'class': 'n1-res-item' }, [
-						E('div', { 'class': 'n1-res-head' }, [ E('span', {}, '数据盘'), this.refs.stText ]),
-						this.refs.stBar.track
-					]),
-					E('div', { 'class': 'n1-res-item' }, [
-						E('div', { 'class': 'n1-res-head' }, [ E('span', {}, '/tmp'), this.refs.tmpText ]),
-						this.refs.tmpBar.track
+		var topBar = E('header', { 'class': 'n1-ov-topbar' }, [
+			E('div', { 'class': 'n1-ov-topbar-inner' }, [
+				E('div', { 'class': 'n1-ov-brand' }, [
+					E('span', { 'class': 'n1-ov-brand-icon', 'aria-hidden': 'true' }, [ ovIcon('router', 24) ]),
+					E('div', { 'class': 'n1-ov-brand-text' }, [
+						E('h1', { 'class': 'n1-ov-brand-title' }, 'N1 旁路由实时监控台'),
+						this.refs.brandStatus
 					])
-				])
-			]),
-			E('div', { 'class': 'n1-kpi-card' }, [
-				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('dns', 14), '全屋 DNS' ]),
-					this.refs.kpiDnsPill
 				]),
-				this.refs.kpiDnsVal,
-				E('div', { 'class': 'n1-kpi-sub' }, [
-					this.refs.kpiDnsQueries,
-					this.refs.kpiDnsLat
-				])
-			]),
-			E('div', { 'class': 'n1-kpi-card' }, [
-				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('shield', 14), '代理与穿透' ]),
-					this.refs.kpiProxyCf
-				]),
-				E('div', { 'class': 'n1-kpi-row' }, [
-					this.refs.kpiProxy7890,
-					this.refs.speedBadge
-				]),
-				E('div', { 'class': 'n1-kpi-sub' }, [
-					this.refs.kpiTproxyInfo,
-					E('div', { 'style': 'margin-top:4px' }, [
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn n1-btn-sm has-icon',
-							'click': function(ev) { self.handleSpeedtest(ev); }
-						}, [ n1api.icon('bolt', 13), '204 测速' ])
-					])
-				])
-			]),
-			E('div', { 'class': 'n1-kpi-card' }, [
-				E('div', { 'class': 'n1-kpi-top' }, [
-					E('span', { 'class': 'n1-kpi-label' }, [ n1api.icon('sparkles', 14), '网关与组网' ]),
-					this.refs.kpiMgPill
-				]),
-				this.refs.kpiMgVal,
-				E('div', { 'class': 'n1-kpi-sub' }, [
-					this.refs.kpiMgUsage,
-					this.refs.kpiTsLine
+				E('nav', { 'class': 'n1-ov-nav', 'aria-label': 'N1 旁路由功能导航' }, NAV_TABS.map(function(t) {
+					var isCur = (t.id === 'overview');
+					var attrs = {
+						'class': 'n1-ov-nav-item' + (isCur ? ' is-active' : ''),
+						'href': tabHref(t.id)
+					};
+					if (isCur) attrs['aria-current'] = 'page';
+					return E('a', attrs, t.label);
+				})),
+				E('div', { 'class': 'n1-ov-topbar-right' }, [
+					this.refs.refreshPillBtn,
+					this.refs.uptimePill
 				])
 			])
 		]);
 
-		// ===== Layer 2: 2x3 Service Monitoring Matrix =====
-		var svcGrid = E('div', { 'class': 'n1-svc-grid' }, SERVICES.map(function(svc) {
-			var dot = E('span', { 'class': 'n1-dot', 'aria-hidden': 'true' });
-			var runSw = n1api.runningSwitch(svc.id, {
+		// ===== 2. Subtitle & Action Bar =====
+		this.refs.svcStateBadge = E('span', { 'class': 'n1-ov-badge ok' }, '服务状态正常');
+		this.refs.updBadge = E('span', { 'class': 'n1-ov-badge warn', 'style': 'display:none' }, '规则更新中');
+		this.refs.refreshIcon = n1api.icon('refresh', 14);
+
+		var actionBar = E('div', { 'class': 'n1-ov-actionbar' }, [
+			E('div', { 'class': 'n1-ov-subtitle-wrap' }, [
+				E('p', { 'class': 'n1-ov-subtitle' }, '查看 6 项核心服务的实时负载、链路健康、Watchdog 心跳与定时任务状态'),
+				this.refs.svcStateBadge,
+				this.refs.updBadge
+			]),
+			E('div', { 'class': 'n1-ov-actions' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn',
+					'click': function() { self.refresh(true); }
+				}, [ this.refs.refreshIcon, '刷新' ]),
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn',
+					'click': function(ev) { self.refs.doctorPanel.run(ev.currentTarget); }
+				}, [ ovIcon('check-circle', 14), '一键全链路体检' ]),
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn',
+					'click': function(ev) { self.handleWatchdogRun(ev); }
+				}, [ n1api.icon('shield', 14), '运行自检' ]),
+				E('button', {
+					'type': 'button',
+					'class': 'n1-ov-btn n1-ov-btn-primary',
+					'click': function(ev) { self.handleUpdate(ev); }
+				}, [ n1api.icon('download', 14), '更新规则与订阅' ])
+			])
+		]);
+
+		// ===== 3. Top 5 Equal-Height KPI Cards =====
+		this.refs.kpiHealthBadge = E('span', { 'class': 'n1-ov-badge ok' }, '全栈健康');
+		this.refs.kpiHealthVal = E('div', { 'class': 'n1-ov-kpi-hero' }, '— / 6');
+		this.refs.kpiUptime = E('div', {}, '运行 —');
+		this.refs.kpiLoad = E('div', {}, '负载 —');
+
+		this.refs.memPct = E('span', { 'class': 'n1-ov-res-pct' }, '0%');
+		this.refs.memDetail = E('span', { 'class': 'n1-ov-res-detail' }, '—');
+		this.refs.memBar = makeOvProgressBar('内存占用率', 'is-mem');
+
+		this.refs.stPct = E('span', { 'class': 'n1-ov-res-pct' }, '0%');
+		this.refs.stDetail = E('span', { 'class': 'n1-ov-res-detail' }, '—');
+		this.refs.stBar = makeOvProgressBar('数据盘占用率', 'is-disk');
+
+		this.refs.tmpPct = E('span', { 'class': 'n1-ov-res-pct' }, '0%');
+		this.refs.tmpDetail = E('span', { 'class': 'n1-ov-res-detail' }, '—');
+		this.refs.tmpBar = makeOvProgressBar('/tmp 占用率', 'is-tmp');
+
+		this.refs.kpiDnsBadge = E('span', { 'class': 'n1-ov-badge ok' }, '命中率');
+		this.refs.kpiDnsVal = E('div', { 'class': 'n1-ov-kpi-hero' }, '—%');
+		this.refs.kpiDnsMeta = E('div', {}, '查询 —');
+
+		this.refs.kpiProxyCf = E('span', { 'class': 'n1-ov-badge ok' }, '—/4 HA');
+		this.refs.kpiProxy7890 = E('span', { 'class': 'n1-ov-badge ok is-sq' }, '7890 —');
+		this.refs.speedBadge = E('span', { 'class': 'n1-ov-badge info is-sq' }, '204 未测');
+		this.refs.kpiTproxyInfo = E('div', {}, 'n1_tproxy: —');
+
+		this.refs.kpiMgBadge = E('span', { 'class': 'n1-ov-badge ok' }, '3425 就绪');
+		this.refs.kpiMgVal = E('div', { 'class': 'n1-ov-kpi-hero' }, '— 模型');
+		this.refs.kpiMgMeta = E('div', {}, '今日 —');
+
+		var kpiGrid = E('section', { 'class': 'n1-ov-kpi-grid', 'aria-label': '核心指标总览' }, [
+			// KPI 1: 系统健康
+			E('div', { 'class': 'n1-ov-kpi-card' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('activity', 15), '系统健康' ]),
+					this.refs.kpiHealthBadge
+				]),
+				this.refs.kpiHealthVal,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [
+					this.refs.kpiUptime,
+					this.refs.kpiLoad
+				])
+			]),
+			// KPI 2: 资源水位
+			E('div', { 'class': 'n1-ov-kpi-card' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('server', 15), '资源水位' ])
+				]),
+				E('div', { 'class': 'n1-ov-res-list' }, [
+					E('div', { 'class': 'n1-ov-res-row' }, [
+						E('div', { 'class': 'n1-ov-res-top' }, [
+							E('span', { 'class': 'n1-ov-res-left' }, [ '内存 ', this.refs.memPct ]),
+							this.refs.memDetail
+						]),
+						this.refs.memBar.track
+					]),
+					E('div', { 'class': 'n1-ov-res-row' }, [
+						E('div', { 'class': 'n1-ov-res-top' }, [
+							E('span', { 'class': 'n1-ov-res-left' }, [ '数据盘 ', this.refs.stPct ]),
+							this.refs.stDetail
+						]),
+						this.refs.stBar.track
+					]),
+					E('div', { 'class': 'n1-ov-res-row' }, [
+						E('div', { 'class': 'n1-ov-res-top' }, [
+							E('span', { 'class': 'n1-ov-res-left' }, [ '/tmp ', this.refs.tmpPct ]),
+							this.refs.tmpDetail
+						]),
+						this.refs.tmpBar.track
+					])
+				])
+			]),
+			// KPI 3: 全屋 DNS
+			E('div', { 'class': 'n1-ov-kpi-card' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('dns', 15), '全屋 DNS' ]),
+					this.refs.kpiDnsBadge
+				]),
+				this.refs.kpiDnsVal,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [
+					this.refs.kpiDnsMeta
+				])
+			]),
+			// KPI 4: 代理与穿透
+			E('div', { 'class': 'n1-ov-kpi-card' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ ovIcon('svc-mihomo', 15), '代理与穿透' ]),
+					this.refs.kpiProxyCf
+				]),
+				E('div', { 'class': 'n1-ov-proxy-mid' }, [
+					E('div', { 'class': 'n1-ov-proxy-pills' }, [
+						this.refs.kpiProxy7890,
+						this.refs.speedBadge
+					]),
+					E('div', { 'class': 'n1-ov-proxy-btn-row' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'n1-ov-btn n1-ov-btn-xs',
+							'click': function(ev) { self.handleSpeedtest(ev); }
+						}, [ ovIcon('gauge', 13), '204 测速' ])
+					])
+				]),
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [
+					this.refs.kpiTproxyInfo
+				])
+			]),
+			// KPI 5: 网关与组网
+			E('div', { 'class': 'n1-ov-kpi-card' }, [
+				E('div', { 'class': 'n1-ov-kpi-head' }, [
+					E('span', { 'class': 'n1-ov-kpi-title' }, [ ovIcon('svc-tproxy', 15), '网关与组网' ]),
+					this.refs.kpiMgBadge
+				]),
+				this.refs.kpiMgVal,
+				E('div', { 'class': 'n1-ov-kpi-meta' }, [
+					this.refs.kpiMgMeta
+				])
+			])
+		]);
+
+		// ===== 4. Middle 3x2 Core Service Matrix =====
+		var svcGrid = E('div', { 'class': 'n1-ov-svc-grid' }, SERVICES.map(function(svc) {
+			var runSw = makePillSwitch({
 				initial: false,
-				onChanged: function() { self.refresh(false); }
+				kindClass: 'is-run',
+				onLabel: '运行中',
+				offLabel: '已停止',
+				ariaLabel: svc.title + ' 运行状态',
+				onToggle: function(wantStart, setState, btnEl) {
+					self.handleRunningToggle(svc, wantStart, setState, btnEl);
+				}
 			});
-			var autoSw = n1api.makeSwitch({
+			var autoSw = makePillSwitch({
 				initial: false,
-				neutral: true,
-				onLabel: '自启开',
-				offLabel: '自启关',
+				kindClass: 'is-auto',
+				onLabel: '自开启',
+				offLabel: '未自启',
 				ariaLabel: svc.title + ' 开机自启',
 				onToggle: function(wantEnable, setState, btnEl) {
 					self.handleAutostartToggle(svc, wantEnable, setState, btnEl);
 				}
 			});
-			var rssText = E('span', { 'class': 'n1-svc-rss-text' }, '—');
-			var rssBar = makeProgressBar(svc.title + ' 内存占比');
-			var portsWrap = E('div', { 'class': 'n1-svc-ports' });
-			var summary = E('div', { 'class': 'n1-svc-summary' }, '载入中…');
 
-			var card = E('article', { 'class': 'n1-svc-card', 'aria-label': svc.title + ' 服务卡片' }, [
-				E('div', { 'class': 'n1-svc-head' }, [
-					E('div', { 'class': 'n1-svc-name-wrap' }, [
-						E('div', { 'class': 'n1-svc-name' }, [ dot, n1api.icon(svc.icon, 15), E('span', {}, svc.title) ]),
-						E('div', { 'class': 'n1-svc-sub' }, svc.desc)
+			var pidLine = E('div', { 'class': 'n1-ov-svc-pid' }, '—');
+			var portsWrap = E('div', { 'class': 'n1-ov-svc-ports' });
+			var summary = E('div', { 'class': 'n1-ov-svc-summary' }, '载入中…');
+
+			var card = E('article', { 'class': 'n1-ov-svc-card', 'aria-label': svc.title + ' 服务卡片' }, [
+				E('div', { 'class': 'n1-ov-svc-head' }, [
+					E('div', { 'class': 'n1-ov-svc-id' }, [
+						E('span', { 'class': 'n1-ov-svc-icon', 'aria-hidden': 'true' }, [ ovIcon(svc.icon, 21) ]),
+						E('div', { 'class': 'n1-ov-svc-titles' }, [
+							E('div', { 'class': 'n1-ov-svc-name' }, svc.title),
+							E('div', { 'class': 'n1-ov-svc-desc' }, svc.desc)
+						])
+					]),
+					E('div', { 'class': 'n1-ov-svc-switches' }, [
+						runSw.el,
+						autoSw.el
 					])
 				]),
-				E('div', { 'class': 'n1-svc-toggles' }, [
-					runSw.el,
-					autoSw.el
-				]),
-				E('div', { 'class': 'n1-svc-rss' }, [
-					rssText,
-					rssBar.track
-				]),
+				pidLine,
 				portsWrap,
 				summary,
-				E('div', { 'class': 'n1-svc-foot' }, [
+				E('div', { 'class': 'n1-ov-svc-foot' }, [
 					E('button', {
 						'type': 'button',
-						'class': 'n1-btn n1-btn-sm has-icon',
+						'class': 'n1-ov-btn n1-ov-btn-sm',
 						'aria-label': '重启 ' + svc.title,
 						'click': function() { self.handleRestartSvc(svc); }
 					}, [ n1api.icon('restart', 13), '重启' ]),
 					E('a', {
-						'class': 'n1-btn n1-btn-sm n1-btn-link',
+						'class': 'n1-ov-link',
 						'href': tabHref(svc.tab),
 						'aria-label': '前往 ' + svc.title + ' 配置页'
 					}, [ '前往配置', n1api.icon('chevron-right', 14) ])
@@ -997,11 +1431,9 @@ return view.extend({
 
 			self.refs.cards[svc.id] = {
 				card: card,
-				dot: dot,
 				runSw: runSw,
 				autoSw: autoSw,
-				rssText: rssText,
-				rssBar: rssBar,
+				pidLine: pidLine,
 				portsWrap: portsWrap,
 				summary: summary
 			};
@@ -1009,67 +1441,83 @@ return view.extend({
 			return card;
 		}));
 
-		// ===== Layer 2.5: Realtime Trends (Pure SVG) + One-Click WOL =====
-		this.refs.bwRxVal = E('span', {}, 'RX —');
-		this.refs.bwTxVal = E('span', {}, 'TX —');
-		this.refs.bwFoot = E('span', {}, '');
-		this.refs.bwSvg = document.createElementNS(SVG_NS, 'svg');
-		this.refs.bwSvg.setAttribute('viewBox', '0 0 320 84');
-		this.refs.bwSvg.setAttribute('preserveAspectRatio', 'none');
-		this.refs.bwSvg.setAttribute('class', 'n1-trend-svg');
-		this.refs.bwSvg.setAttribute('role', 'img');
-		this.refs.bwSvg.setAttribute('aria-label', 'LAN 实时带宽趋势图');
+		var svcSection = E('section', { 'aria-label': '核心服务矩阵' }, [
+			E('div', { 'class': 'n1-ov-sec-head' }, [
+				E('h2', { 'class': 'n1-ov-sec-title' }, '核心服务矩阵'),
+				E('span', { 'class': 'n1-ov-sec-legend' }, [
+					E('span', { 'class': 'n1-ov-legend-mini-sw', 'aria-hidden': 'true' }),
+					'左侧控制启停 · 右侧控制自启'
+				])
+			]),
+			svcGrid
+		]);
 
-		this.refs.qpsVal = E('span', {}, '— q/s');
-		this.refs.qpsFoot = E('span', {}, '');
-		this.refs.qpsSvg = document.createElementNS(SVG_NS, 'svg');
-		this.refs.qpsSvg.setAttribute('viewBox', '0 0 320 84');
-		this.refs.qpsSvg.setAttribute('preserveAspectRatio', 'none');
-		this.refs.qpsSvg.setAttribute('class', 'n1-trend-svg');
-		this.refs.qpsSvg.setAttribute('role', 'img');
-		this.refs.qpsSvg.setAttribute('aria-label', 'DNS 实时 QPS 趋势图');
+		// ===== 5. Bottom 1:1 Dual-Column Cards (Trend Chart + WOL) =====
+		this.refs.chartHeading = E('span', { 'class': 'n1-ov-chart-heading' }, 'LAN 实时流量 (br-lan)');
+		this.refs.chartLive = E('div', { 'class': 'n1-ov-chart-live' });
+		this.refs.chartSvg = document.createElementNS(SVG_NS, 'svg');
+		this.refs.chartSvg.setAttribute('viewBox', '0 0 560 132');
+		this.refs.chartSvg.setAttribute('preserveAspectRatio', 'none');
+		this.refs.chartSvg.setAttribute('class', 'n1-ov-chart-svg');
+		this.refs.chartSvg.setAttribute('role', 'img');
+		this.refs.chartSvg.setAttribute('aria-label', 'LAN 实时流量趋势图');
 
-		this.refs.wolMethodPill = E('span', { 'class': 'n1-pill' }, '载入中');
-		this.refs.wolList = E('div', { 'class': 'n1-wol-list' });
+		this.refs.chartHint = E('div', { 'class': 'n1-ov-chart-empty-hint' }, '正在采集首组实时采样点…');
+		this.refs.chartXAxis = E('div', { 'class': 'n1-ov-chart-xaxis' });
+		this.refs.chartPeak = E('span', { 'class': 'n1-ov-card-note n1-num' }, '0/' + TREND_MAX_POINTS + ' 点');
 
-		var midGrid = E('div', { 'class': 'n1-mid-grid' }, [
-			E('section', { 'class': 'n1-panel', 'aria-label': '实时带宽与 DNS QPS 趋势' }, [
-				E('div', { 'class': 'n1-panel-head' }, [
-					E('h3', {}, [ n1api.icon('chart', 16), '实时带宽与 DNS 趋势' ]),
-					E('span', { 'class': 'n1-muted' }, '内存环形缓冲 · 零写盘')
+		this.refs.modeBwBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-ov-chart-mode-btn is-active',
+			'aria-pressed': 'true',
+			'click': function() { self.setChartMode('bw'); }
+		}, [ E('span', { 'class': 'n1-ov-mode-dot bw', 'aria-hidden': 'true' }), 'LAN 实时流量 (br-lan)' ]);
+
+		this.refs.modeDnsBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-ov-chart-mode-btn',
+			'aria-pressed': 'false',
+			'click': function() { self.setChartMode('dns'); }
+		}, [ E('span', { 'class': 'n1-ov-mode-dot dns', 'aria-hidden': 'true' }), 'DNS QPS (mosdns)' ]);
+
+		this.refs.wolMethodBadge = E('span', { 'class': 'n1-ov-badge ok' }, '载入中');
+		this.refs.wolList = E('div', { 'class': 'n1-ov-wol-list' });
+
+		var bottomGrid = E('div', { 'class': 'n1-ov-bottom-grid' }, [
+			// Left Card: Trend Chart
+			E('section', { 'class': 'n1-ov-card', 'aria-label': '实时带宽与 DNS 趋势' }, [
+				E('div', { 'class': 'n1-ov-card-head' }, [
+					E('h3', { 'class': 'n1-ov-card-title' }, [ n1api.icon('chart', 16), '实时带宽与 DNS 趋势' ]),
+					E('span', { 'class': 'n1-ov-card-note' }, '内存环形缓冲 · 零写盘')
 				]),
-				E('div', { 'class': 'n1-trend-stack' }, [
-					E('div', { 'class': 'n1-trend-block' }, [
-						E('div', { 'class': 'n1-trend-head' }, [
-							E('span', { 'class': 'n1-trend-title' }, 'LAN 实时流量（br-lan）'),
-							E('div', { 'class': 'n1-trend-metrics' }, [
-								E('span', { 'class': 'n1-legend-item' }, [ E('span', { 'class': 'n1-legend-swatch rx', 'aria-hidden': 'true' }), this.refs.bwRxVal ]),
-								E('span', { 'class': 'n1-legend-item' }, [ E('span', { 'class': 'n1-legend-swatch tx', 'aria-hidden': 'true' }), this.refs.bwTxVal ])
-							])
-						]),
-						E('div', { 'class': 'n1-trend-svg-wrap' }, [ this.refs.bwSvg ]),
-						E('div', { 'class': 'n1-trend-foot' }, [ this.refs.bwFoot ])
+				E('div', { 'class': 'n1-ov-chart-well' }, [
+					E('div', { 'class': 'n1-ov-chart-top' }, [
+						this.refs.chartHeading,
+						this.refs.chartLive
 					]),
-					E('div', { 'class': 'n1-trend-block' }, [
-						E('div', { 'class': 'n1-trend-head' }, [
-							E('span', { 'class': 'n1-trend-title' }, 'DNS 实时查询速率（mosdns）'),
-							E('div', { 'class': 'n1-trend-metrics' }, [
-								E('span', { 'class': 'n1-legend-item' }, [ E('span', { 'class': 'n1-legend-swatch qps', 'aria-hidden': 'true' }), this.refs.qpsVal ])
-							])
+					E('div', { 'class': 'n1-ov-chart-svg-box' }, [
+						this.refs.chartSvg,
+						this.refs.chartHint
+					]),
+					this.refs.chartXAxis,
+					E('div', { 'class': 'n1-ov-chart-foot' }, [
+						E('div', { 'class': 'n1-ov-chart-modes' }, [
+							this.refs.modeBwBtn,
+							this.refs.modeDnsBtn
 						]),
-						E('div', { 'class': 'n1-trend-svg-wrap' }, [ this.refs.qpsSvg ]),
-						E('div', { 'class': 'n1-trend-foot' }, [ this.refs.qpsFoot ])
+						this.refs.chartPeak
 					])
 				])
 			]),
-			E('section', { 'class': 'n1-panel', 'aria-label': '远程唤醒 WOL' }, [
-				E('div', { 'class': 'n1-panel-head' }, [
-					E('h3', {}, [ n1api.icon('power', 16), '远程唤醒（WOL）' ]),
-					E('div', { 'class': 'n1-inline-row' }, [
-						this.refs.wolMethodPill,
+			// Right Card: WOL
+			E('section', { 'class': 'n1-ov-card', 'aria-label': '远程唤醒 WOL' }, [
+				E('div', { 'class': 'n1-ov-card-head' }, [
+					E('h3', { 'class': 'n1-ov-card-title' }, [ n1api.icon('power', 16), '远程唤醒 (WOL)' ]),
+					E('div', { 'class': 'n1-ov-wol-head-actions' }, [
+						this.refs.wolMethodBadge,
 						E('button', {
 							'type': 'button',
-							'class': 'n1-btn n1-btn-sm has-icon',
+							'class': 'n1-ov-btn n1-ov-btn-sm',
 							'click': function() { self.handleWolAddModal(); }
 						}, [ n1api.icon('plus', 13), '添加主机' ])
 					])
@@ -1078,118 +1526,113 @@ return view.extend({
 			])
 		]);
 
-		// ===== Layer 3: Dual-Column Live Situation Area =====
+		// ===== 6. Compact Collapsible Diagnostics Summary (Topology + Watchdog) =====
+		this.refs.diagTopoBadge = E('span', { 'class': 'n1-ov-badge ok' }, '7/7 链路正常');
+		this.refs.diagWdBadge = E('span', { 'class': 'n1-ov-badge ok' }, 'Watchdog 载入中');
+		this.refs.diagCronBadge = E('span', { 'class': 'n1-ov-badge' }, '定时任务');
+
 		this.refs.topo.lan = makeHop('LAN', '192.168.5.x');
 		this.refs.topo.mosdns = makeHop('mosdns', ':53');
 		this.refs.topo.tproxy = makeHop('n1-tproxy', 'nft');
 		this.refs.topo.mihomo = makeHop('mihomo', ':7893/:7890');
-
 		this.refs.topo.pub = makeHop('公网', 'CF Edge');
 		this.refs.topo.cf = makeHop('cloudflared', 'HA');
 		this.refs.topo.magpie = makeHop('magpie', ':3425/:3430');
 
 		this.refs.wdTs = E('span', { 'class': 'n1-muted n1-num' }, '最近探活：—');
-		this.refs.wdPill = E('span', { 'class': 'n1-pill' }, '载入中');
+		this.refs.wdPill = E('span', { 'class': 'n1-ov-badge' }, '载入中');
 		this.refs.wdDetail = E('div', { 'class': 'n1-mono n1-text-secondary' }, '—');
 		this.refs.cronWrap = E('div', { 'class': 'n1-cron-list' });
 		this.refs.eventLog = E('pre', { 'class': 'n1-event-list' }, '载入中…');
 
-		var bottomGrid = E('div', { 'class': 'n1-bottom-grid' }, [
-			E('section', { 'class': 'n1-panel', 'aria-label': '主链路拓扑状态' }, [
-				E('div', { 'class': 'n1-panel-head' }, [
-					E('h3', {}, [ n1api.icon('network', 16), '主链路拓扑状态' ]),
-					E('span', { 'class': 'n1-muted' }, '逐跳健康探测')
+		var diagDetails = E('details', { 'class': 'n1-ov-diag-details' }, [
+			E('summary', {}, [
+				E('span', { 'class': 'n1-ov-diag-summary-left' }, [
+					n1api.icon('network', 15),
+					E('span', {}, '主链路拓扑与 Watchdog 心跳摘要'),
+					this.refs.diagTopoBadge,
+					this.refs.diagWdBadge,
+					this.refs.diagCronBadge
 				]),
-				E('div', { 'class': 'n1-topo-group' }, [
-					E('div', { 'class': 'n1-topo-title' }, '内网 DNS 与透明代理链路'),
-					E('div', { 'class': 'n1-topo-chain' }, [
-						this.refs.topo.lan.wrap,
-						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
-						this.refs.topo.mosdns.wrap,
-						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
-						this.refs.topo.tproxy.wrap,
-						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
-						this.refs.topo.mihomo.wrap
-					])
-				]),
-				E('div', { 'class': 'n1-topo-group' }, [
-					E('div', { 'class': 'n1-topo-title' }, '公网穿透与 AI 模型网关链路'),
-					E('div', { 'class': 'n1-topo-chain' }, [
-						this.refs.topo.pub.wrap,
-						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
-						this.refs.topo.cf.wrap,
-						E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
-						this.refs.topo.magpie.wrap
-					])
+				E('span', { 'class': 'n1-ov-diag-summary-right' }, [
+					'展开详情',
+					E('span', { 'class': 'n1-ov-diag-chevron', 'aria-hidden': 'true' }, [ n1api.icon('chevron-right', 14) ])
 				])
 			]),
-			E('section', { 'class': 'n1-panel', 'aria-label': 'Watchdog 心跳与事件流' }, [
-				E('div', { 'class': 'n1-panel-head' }, [
-					E('h3', {}, [ n1api.icon('terminal', 16), 'Watchdog 心跳与事件流' ]),
-					E('div', { 'class': 'n1-inline-row' }, [
-						this.refs.wdPill,
-						E('a', { 'class': 'n1-btn n1-btn-sm n1-btn-link', 'href': tabHref('ops') }, [ '完整日志', n1api.icon('chevron-right', 14) ])
+			E('div', { 'class': 'n1-ov-diag-body' }, [
+				E('div', { 'class': 'n1-bottom-grid' }, [
+					E('div', { 'class': 'n1-panel' }, [
+						E('div', { 'class': 'n1-panel-head' }, [
+							E('h3', {}, [ n1api.icon('network', 16), '主链路拓扑状态' ]),
+							E('span', { 'class': 'n1-muted' }, '逐跳健康探测')
+						]),
+						E('div', { 'class': 'n1-topo-group' }, [
+							E('div', { 'class': 'n1-topo-title' }, '内网 DNS 与透明代理链路'),
+							E('div', { 'class': 'n1-topo-chain' }, [
+								this.refs.topo.lan.wrap,
+								E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
+								this.refs.topo.mosdns.wrap,
+								E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
+								this.refs.topo.tproxy.wrap,
+								E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
+								this.refs.topo.mihomo.wrap
+							])
+						]),
+						E('div', { 'class': 'n1-topo-group' }, [
+							E('div', { 'class': 'n1-topo-title' }, '公网穿透与 AI 模型网关链路'),
+							E('div', { 'class': 'n1-topo-chain' }, [
+								this.refs.topo.pub.wrap,
+								E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
+								this.refs.topo.cf.wrap,
+								E('span', { 'class': 'n1-topo-arrow', 'aria-hidden': 'true' }, [ n1api.icon('arrow-right', 14) ]),
+								this.refs.topo.magpie.wrap
+							])
+						])
+					]),
+					E('div', { 'class': 'n1-panel' }, [
+						E('div', { 'class': 'n1-panel-head' }, [
+							E('h3', {}, [ n1api.icon('terminal', 16), 'Watchdog 心跳与事件流' ]),
+							E('div', { 'class': 'n1-inline-row' }, [
+								this.refs.wdPill,
+								E('a', { 'class': 'n1-ov-link', 'href': tabHref('ops') }, [ '完整日志', n1api.icon('chevron-right', 14) ])
+							])
+						]),
+						E('div', { 'class': 'n1-inline-row', 'style': 'justify-content:space-between' }, [
+							this.refs.wdTs,
+							this.refs.wdDetail
+						]),
+						this.refs.cronWrap,
+						this.refs.eventLog
 					])
-				]),
-				E('div', { 'class': 'n1-inline-row', 'style': 'justify-content:space-between' }, [
-					this.refs.wdTs,
-					this.refs.wdDetail
-				]),
-				this.refs.cronWrap,
-				this.refs.eventLog
+				])
 			])
 		]);
 
-		var node = E('div', { 'class': 'cbi-map n1-app' }, [
-			n1api.dashboardCss(),
-			n1api.pageHeader({
-				icon: 'activity',
-				title: 'N1 旁路由实时监控台',
-				subtitle: '查看 6 项核心服务的实时负载、链路健康、Watchdog 心跳与定时任务状态。',
-				actions: [
-					this.refs.lastTs,
-					this.refs.updBadge,
-					E('label', { 'for': refreshSelectId, 'class': 'n1-sr-only' }, '自动刷新频率'),
-					refreshSelect,
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn has-icon',
-						'click': function() { self.refresh(true); }
-					}, [ this.refs.refreshIcon, '刷新' ]),
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn has-icon',
-						'click': function(ev) { self.refs.doctorPanel.run(ev.currentTarget); }
-					}, [ n1api.icon('stethoscope', 15), '一键全链路体检' ]),
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn has-icon',
-						'click': function(ev) { self.handleWatchdogRun(ev); }
-					}, [ n1api.icon('shield', 15), '运行自检' ]),
-					E('button', {
-						'type': 'button',
-						'class': 'n1-btn n1-btn-primary has-icon',
-						'click': function(ev) { self.handleUpdate(ev); }
-					}, [ n1api.icon('download', 15), '更新规则与订阅' ])
-				]
-			}),
-			this.refs.errBox,
-			this.refs.doctorPanel.el,
-			kpiGrid,
-			E('section', { 'aria-label': '核心服务矩阵' }, [
-				E('div', { 'class': 'n1-section-head' }, [
-					E('h3', { 'class': 'n1-section-title' }, [ n1api.icon('server', 17), '核心服务矩阵' ]),
-					E('span', { 'class': 'n1-muted' }, '左侧开关控制当前启停，右侧开关控制开机自启')
-				]),
-				svcGrid
-			]),
-			midGrid,
-			bottomGrid
+		var node = E('div', { 'class': 'cbi-map n1-app n1-ov-app' }, [
+			overviewCssLink(),
+			topBar,
+			E('div', { 'class': 'n1-ov-body' }, [
+				actionBar,
+				this.refs.errBox,
+				this.refs.doctorPanel.el,
+				kpiGrid,
+				svcSection,
+				bottomGrid,
+				diagDetails
+			])
 		]);
 
 		this.applyData();
 		this.renderWolList();
 		this.setupPoll(this.refreshSec);
+
+		// Warm up the first delta sample quickly (~2s) so the live area chart draws immediately
+		this.warmupTimer = window.setTimeout(function() {
+			self.warmupTimer = null;
+			if (!self.trendHistory.length && document.body.contains(node))
+				self.refresh(false);
+		}, 2200);
+
 		return node;
 	},
 
