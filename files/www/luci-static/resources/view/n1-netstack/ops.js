@@ -272,7 +272,7 @@ return view.extend({
 		var btn = ev.currentTarget;
 		btn.disabled = true;
 		this.refs.dryOut.style.display = '';
-		this.refs.dryOut.textContent = '正在执行 watchdog.sh --dry-run（仅探活不重启）…';
+		this.refs.dryOut.textContent = '正在执行 n1-watchdog --dry-run（仅探活不重启）…';
 		n1api.call('ops-watchdog-dry').then(function(res) {
 			btn.disabled = false;
 			var st = res.state || {};

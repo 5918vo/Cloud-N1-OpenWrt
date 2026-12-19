@@ -21,7 +21,9 @@
 │   ├── rules/*.txt          # china_ip_list / gfw_domains
 │   └── cache/*.dump         # 惰性缓存落盘
 ├── scripts/update-rules-and-sub.sh   # 每周自动更新（cron）
-├── scripts/watchdog.sh               # 每 2 分钟探活自愈（状态只在 /tmp）
+├── scripts/n1-watchdog               # 每 2 分钟探活自愈（Rust 静态二进制，状态只在 /tmp）
+├── scripts/n1-watchdog-src/          # Rust 源码（Cargo.toml + src/main.rs）
+├── scripts/watchdog.sh               # 旧 shell 版（保留备用）
 └── tproxy/setup-tproxy.sh            # nftables TPROXY 分流表
 ```
 
@@ -51,7 +53,7 @@
 
 ## 探活自愈（watchdog）
 
-`/etc/crontabs/root` 每 2 分钟执行一次 `scripts/watchdog.sh`：
+`/etc/crontabs/root` 每 2 分钟执行一次 `scripts/n1-watchdog`（Rust 重写，行为与 `watchdog.sh` 对齐）：
 
 - 检查 mosdns（本机 53 的轻量 DNS 查询 + `9090/metrics` 兜底）、mihomo（`9095/version`
   + 7890/7893 监听）、n1-tproxy（`nft list table ip n1_tproxy`）。
@@ -59,7 +61,8 @@
 - 同一服务 600 秒内最多自动重启 2 次，超限只记 `[COOLDOWN]`（需人工介入）。
 - `update-rules-and-sub.sh` 运行期间整体跳过，避免和热重载打架。
 - 状态/日志/锁全部在 `/tmp`（`/tmp/n1-watchdog.log`、`/tmp/n1-watchdog-state/`），零 eMMC 写入。
-- 演练：`scripts/watchdog.sh --dry-run`（只探活不重启）。
+- 演练：`scripts/n1-watchdog --dry-run`（只探活不重启）。
+- 构建：Rust 交叉编译到 `aarch64-unknown-linux-musl`，源码在 `scripts/n1-watchdog-src/`。
 
 ## LuCI 管理页（luci-app-n1-netstack）
 

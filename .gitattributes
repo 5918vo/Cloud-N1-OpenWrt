@@ -1,3 +1,5 @@
 # 固件脚本与配置必须有 LF 行尾（OpenWrt shell / procd / uci）
 *.sh text eol=lf
 files/** text eol=lf
+# 预编译静态二进制按二进制存储，避免 CRLF 重写破坏 ELF
+files/usr/share/n1-netstack/scripts/n1-watchdog binary

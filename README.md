@@ -99,7 +99,7 @@
   `/mnt/mmcblk2p4/net-stack/`，详见 [files/usr/share/n1-netstack/README.md](files/usr/share/n1-netstack/README.md)。
 - **所需内核/软件包**：`kmod-nft-tproxy`、`kmod-nft-socket`、`ip-full`、`nftables-json`、
   `curl`、`ca-bundle`、`ca-certificates`、`tailscale`、`kmod-tun`。
-- **探活自愈**：`scripts/watchdog.sh` 每 2 分钟探活 mosdns/mihomo/n1-tproxy，连续两次
+- **探活自愈**：`scripts/n1-watchdog`（Rust 静态二进制，源码在 `scripts/n1-watchdog-src/`）每 2 分钟探活 mosdns/mihomo/n1-tproxy，连续两次
   失败才重启、10 分钟内最多重启 2 次，状态只写 `/tmp`；`update-rules-and-sub.sh` 运行期间
   自动避让。
 - **管理页**：固件内置「服务 → N1 旁路由」（`luci-app-n1-netstack`，纯 JS、零常驻内存）：

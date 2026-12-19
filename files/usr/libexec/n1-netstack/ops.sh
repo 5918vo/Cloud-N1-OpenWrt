@@ -135,6 +135,8 @@ install_crontab_safe() {
 # 如 watchdog.sh 尚未支持加载 watchdog.conf，按需补齐加载与可选服务探测（带 .bak 与 sh -n）
 ensure_watchdog_conf_loader() {
 	[ -f "$WATCHDOG_SCRIPT" ] || return 0
+	# 仅 shell 版可打补丁；n1-watchdog（Rust 二进制）直接跳过
+	head -c 2 "$WATCHDOG_SCRIPT" 2>/dev/null | grep -q '^#!' || return 0
 	grep -q 'N1_WATCHDOG_CONF_V2' "$WATCHDOG_SCRIPT" 2>/dev/null && return 0
 
 	_wtmp="$(mktemp /tmp/n1-wdpatch.XXXXXX 2>/dev/null)" || return 1
@@ -243,9 +245,9 @@ EOF
 
 	# 同步更新 /etc/crontabs/root 中的 watchdog 行
 	if [ "$_en" = "1" ]; then
-		_wline="*/${_int} * * * * /mnt/mmcblk2p4/net-stack/scripts/watchdog.sh >/dev/null 2>&1"
+		_wline="*/${_int} * * * * /mnt/mmcblk2p4/net-stack/scripts/n1-watchdog >/dev/null 2>&1"
 	else
-		_wline="#DISABLED */${_int} * * * * /mnt/mmcblk2p4/net-stack/scripts/watchdog.sh >/dev/null 2>&1"
+		_wline="#DISABLED */${_int} * * * * /mnt/mmcblk2p4/net-stack/scripts/n1-watchdog >/dev/null 2>&1"
 	fi
 	if [ -r "$CRONTAB_FILE" ]; then
 		awk -v repl="$_wline" '

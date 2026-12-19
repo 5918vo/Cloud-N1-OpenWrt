@@ -169,7 +169,7 @@ jobs:
         fi
         echo "luci-base symbols: $(grep -c 'config PACKAGE_luci-base$' tmp/.config-package.in || true)"
         grep -n 'luci-app-amlogic' tmp/.config-package.in | head -5 || true
-        for package in luci-app-amlogic luci-i18n-base-zh-cn nftables-json ip-full tailscale cloudflared; do
+        for package in luci-app-amlogic luci-i18n-base-zh-cn nftables-json ip-full tailscale cloudflared zram-swap; do
           if ! grep -q "config PACKAGE_${package}" tmp/.config-package.in; then
             echo "::error::Unknown package symbol after defconfig: $package"
             exit 1

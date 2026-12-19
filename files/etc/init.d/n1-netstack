@@ -13,7 +13,8 @@ start() {
     for f in /usr/libexec/n1-netstack-ctl \
              /usr/libexec/n1-netstack/*.sh \
              /usr/share/n1-netstack/setup.sh \
-             /usr/share/n1-netstack/scripts/watchdog.sh; do
+             /usr/share/n1-netstack/scripts/watchdog.sh \
+             /usr/share/n1-netstack/scripts/n1-watchdog; do
         [ -f "$f" ] && chmod 755 "$f" 2>/dev/null
     done
     # /etc/crontabs/root 若被打包成非 root 属主，busybox crond 会整份忽略（watchdog/更新任务静默不跑）
