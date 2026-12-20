@@ -885,7 +885,7 @@ return view.extend({
 			var idx = parseInt(pickSelect.value, 10);
 			if (isNaN(idx) || !lanDevices[idx]) return;
 			var dev = lanDevices[idx];
-			var devName = dev.alias || dev.hostname || ('设备 ' + (dev.ip || ''));
+			var devName = dev.display_name || dev.remark || dev.wol_name || dev.hostname || ('设备 ' + (dev.ip || ''));
 			if (devName) nameInput.value = devName;
 			if (dev.mac) macInput.value = String(dev.mac).toUpperCase();
 			if (dev.ip) ipInput.value = dev.ip;
@@ -989,7 +989,7 @@ return view.extend({
 			}
 			pickSelect.appendChild(E('option', { 'value': '' }, '— 选择在线设备自动填充（共 ' + lanDevices.length + ' 台）—'));
 			lanDevices.forEach(function(dev, idx) {
-				var label = (dev.alias || dev.hostname || '未命名设备')
+				var label = (dev.display_name || dev.remark || dev.wol_name || dev.hostname || '未命名设备')
 					+ ' · ' + (dev.ip || '无 IP')
 					+ ' (' + String(dev.mac).toUpperCase() + ')';
 				pickSelect.appendChild(E('option', { 'value': String(idx) }, label));
