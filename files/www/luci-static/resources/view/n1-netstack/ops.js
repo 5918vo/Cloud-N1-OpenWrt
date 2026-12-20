@@ -3,9 +3,13 @@
 'require n1-netstack.api as n1api';
 
 /*
- * Tab 6: 运维与日志（Watchdog / Cron / 多源脱敏日志 / 一键脱敏配置快照 / 全链路体检）
- * 统一浅色监控台风格：共享顶栏 + 副标题操作栏 + 4 列紧凑指标卡 +
- * Home Net Doctor 8 项全链路体检 + Watchdog 守护参数 + Cron 定时任务 + 7 源脱敏日志 + 配置快照。
+ * Tab 6: 运维与日志（实时日志 / 全链路体检 / 守护与定时任务 / 脱敏配置快照）
+ * 统一 Dark-First 石墨+酸橙绿 / 浅色双主题设计系统：
+ *   - 共享壳层顶栏（单枚刷新胶囊 + 主题切换）+ 移动端 6 图标底栏
+ *   - 4 列紧凑 KPI（中性骨架初载，统一 Cron 统计口径：更新任务 2 项 + Watchdog 独立心跳）
+ *   - 4 个框线胶囊子标签（#logs / #doctor / #schedule / #snapshot，支持 URL Hash & 键盘导航）
+ *   - 实时日志自动滚到底部 + ERR/WARN/OK 级别着色 + 自动换行切换 + 一键复制 + reqSeq 竞态隔离
+ *   - Watchdog & Cron 2 列紧凑表单 + createFieldValidator + createActionDock 底部悬浮保存栏
  */
 
 var WD_SERVICES = [
@@ -17,9 +21,9 @@ var WD_SERVICES = [
 ];
 
 var LOG_SOURCES = [
+	{ id: 'watchdog',      label: 'watchdog' },
 	{ id: 'mosdns',        label: 'mosdns' },
 	{ id: 'mihomo',        label: 'mihomo' },
-	{ id: 'watchdog',      label: 'watchdog' },
 	{ id: 'update-rules',  label: 'update-rules' },
 	{ id: 'update-magpie', label: 'update-magpie' },
 	{ id: 'magpie',        label: 'magpie' },
@@ -37,9 +41,13 @@ var DOW_OPTIONS = [
 	{ val: '6', label: '每周六' }
 ];
 
+function clearChildren(el) {
+	while (el && el.firstChild) el.removeChild(el.firstChild);
+}
+
 function makeDowSelect(ariaLabel) {
 	return E('select', {
-		'class': 'n1-select n1-select-auto',
+		'class': 'n1-select is-auto',
 		'aria-label': ariaLabel
 	}, DOW_OPTIONS.map(function(o) {
 		return E('option', { 'value': o.val }, o.label);
@@ -55,8 +63,25 @@ function dowLabel(val) {
 }
 
 function pad2(n) {
-	var v = parseInt(n, 10) || 0;
+	var v = parseInt(n, 10);
+	if (isNaN(v) || v < 0) v = 0;
 	return (v < 10 ? '0' : '') + v;
+}
+
+function parseIntStrict(raw) {
+	var s = String(raw === undefined || raw === null ? '' : raw).trim();
+	if (!/^\d+$/.test(s)) return NaN;
+	return parseInt(s, 10);
+}
+
+function classifyLogLine(line) {
+	if (/\b(ERR|ERROR|FATAL|FAIL|FAILED|PANIC|CRITICAL)\b|异常|失败/i.test(line))
+		return 'log-line log-err';
+	if (/\b(WARN|WARNING|TIMEOUT|RETRY)\b|告警|警告|超时/i.test(line))
+		return 'log-line log-warn';
+	if (/\b(OK|READY|SUCCESS|PASS|PASSED|REGISTERED)\b|通过|成功|正常|就绪/i.test(line))
+		return 'log-line log-ok';
+	return 'log-line';
 }
 
 function downloadBase64(filename, b64) {
@@ -72,7 +97,7 @@ function downloadBase64(filename, b64) {
 	document.body.appendChild(a);
 	a.click();
 	window.setTimeout(function() {
-		document.body.removeChild(a);
+		if (a.parentNode) a.parentNode.removeChild(a);
 		window.URL.revokeObjectURL(url);
 	}, 1000);
 }
@@ -80,7 +105,18 @@ function downloadBase64(filename, b64) {
 return view.extend({
 	data: null,
 	logKind: 'watchdog',
+	logRawText: '',
+	logWrap: true,
 	refs: {},
+	rootEl: null,
+	infoGuard: null,
+	logGuard: null,
+	filterTimer: null,
+	shellHeader: null,
+	subTabs: null,
+	actionDock: null,
+	scheduleValidator: null,
+	doctorPanel: null,
 
 	load: function() {
 		return Promise.resolve(null);
@@ -88,16 +124,19 @@ return view.extend({
 
 	reloadInfo: function(showSpin) {
 		var self = this;
-		var iconEl = this.refs.refreshIcon;
-		var topIconEl = this.refs.shellHeader && this.refs.shellHeader.refreshIcon;
-		if (showSpin && iconEl) iconEl.classList.add('n1-spin');
-		if (showSpin && topIconEl) topIconEl.classList.add('n1-spin');
+		var seq = this.infoGuard ? this.infoGuard.next() : 0;
+		if (showSpin && this.shellHeader) this.shellHeader.setRefreshing(true);
 		return n1api.call('ops-info').then(function(d) {
-			if (iconEl) iconEl.classList.remove('n1-spin');
-			if (topIconEl) topIconEl.classList.remove('n1-spin');
+			if (self.shellHeader) self.shellHeader.setRefreshing(false);
+			if (!self.infoGuard || !self.infoGuard.isMounted(self.rootEl)) return d;
+			if (!self.infoGuard.isCurrent(seq)) return d;
 			self.data = d;
+			if (d && d.ok) n1api.cacheSet('ops_info', d);
 			self.populate();
 			return d;
+		}).catch(function() {
+			if (self.shellHeader) self.shellHeader.setRefreshing(false);
+			return null;
 		});
 	},
 
@@ -105,10 +144,9 @@ return view.extend({
 		var self = this;
 		var d = this.data || {};
 		if (!d.ok) {
-			if (this.refs.shellHeader)
-				this.refs.shellHeader.setStatus('bad', '连接异常');
+			if (this.shellHeader) this.shellHeader.setStatus('bad', '连接异常');
 			if (this.refs.svcStateBadge) {
-				this.refs.svcStateBadge.className = 'n1-ov-badge bad';
+				this.refs.svcStateBadge.className = 'n1-badge bad';
 				this.refs.svcStateBadge.textContent = '数据读取失败';
 			}
 			n1api.toast('无法加载运维配置：' + (d.message || '请稍后重试'), 'danger');
@@ -120,23 +158,24 @@ return view.extend({
 		var wdEnabled = wd.enabled !== false;
 		var lastOk = !!(last && last.ts && last.mosdns === 'ok' && last.mihomo === 'ok' && last['n1-tproxy'] === 'ok');
 
-		if (this.refs.shellHeader) {
-			this.refs.shellHeader.setStatus(wdEnabled ? (last && !lastOk ? 'warn' : 'ok') : 'warn',
+		if (this.shellHeader) {
+			this.shellHeader.setStatus(wdEnabled ? (last && !lastOk ? 'warn' : 'ok') : 'warn',
 				wdEnabled ? (last && !lastOk ? '探活告警' : '在线') : '守护关闭');
-			this.refs.shellHeader.setMetaPill('Watchdog ' + (wdEnabled ? ('每 ' + (wd.interval_min || 2) + 'm') : '已停用'));
+			this.shellHeader.setMetaPill('Watchdog ' + (wdEnabled ? ('每 ' + (wd.interval_min || 2) + 'm') : '已停用'));
 		}
 		if (this.refs.svcStateBadge) {
-			this.refs.svcStateBadge.className = 'n1-ov-badge ' + (wdEnabled ? (last && !lastOk ? 'warn' : 'ok') : 'warn');
+			this.refs.svcStateBadge.className = 'n1-badge ' + (wdEnabled ? (last && !lastOk ? 'warn' : 'ok') : 'warn');
 			this.refs.svcStateBadge.textContent = wdEnabled
 				? (last ? (lastOk ? '守护心跳正常' : '守护存在告警') : '守护已启用')
 				: 'Watchdog 未启用';
 		}
 
+		// Populate Watchdog form
 		this.refs.wdEnabled.checked = wdEnabled;
-		this.refs.wdInterval.value = wd.interval_min || 2;
-		this.refs.wdFail.value = wd.fail_threshold || 2;
-		this.refs.wdCoolWin.value = wd.cooldown_window || 600;
-		this.refs.wdCoolMax.value = wd.cooldown_max || 2;
+		this.refs.wdInterval.value = String(wd.interval_min !== undefined ? wd.interval_min : 2);
+		this.refs.wdFail.value = String(wd.fail_threshold !== undefined ? wd.fail_threshold : 2);
+		this.refs.wdCoolWin.value = String(wd.cooldown_window !== undefined ? wd.cooldown_window : 600);
+		this.refs.wdCoolMax.value = String(wd.cooldown_max !== undefined ? wd.cooldown_max : 2);
 		this.refs.wdDnsDom.value = wd.dns_test_domain || 'www.baidu.com';
 
 		var activeSvcs = Array.isArray(wd.services) ? wd.services : [ 'mosdns', 'mihomo', 'n1-tproxy' ];
@@ -147,40 +186,53 @@ return view.extend({
 
 		this.refs.wdLast.textContent = (last && last.ts)
 			? ('最近巡检（' + last.ts + '）：mosdns=' + last.mosdns + ' · mihomo=' + last.mihomo + ' · n1-tproxy=' + last['n1-tproxy'])
-			: '最近巡检：暂无记录（点击下方「运行 --dry-run 演练」可立即验证探活链路）';
+			: '最近巡检：暂无记录（点击「--dry-run 演练」可立即无害验证探活链路）';
 
 		// KPI 1: Watchdog Heartbeat
-		this.refs.kpiWdBadge.textContent = wdEnabled ? (lastOk ? '探活正常' : (last ? '存在告警' : '已启用')) : '已停用';
-		this.refs.kpiWdBadge.className = 'n1-ov-badge ' + (wdEnabled ? (last && !lastOk ? 'warn' : 'ok') : 'warn');
-		this.refs.kpiWdHero.textContent = wdEnabled ? ('每 ' + (wd.interval_min || 2) + ' 分钟') : '已停用';
-		this.refs.kpiWdMeta1.textContent = (last && last.ts) ? ('最近 ' + last.ts.replace('T', ' ').slice(0, 19)) : '等待首次巡检记录';
-		this.refs.kpiWdMeta2.textContent = '守护 ' + activeSvcs.length + ' 项服务 · 阈值 ' + (wd.fail_threshold || 2) + ' 次';
+		this.refs.kpiWd.setValue(wdEnabled ? ('每 ' + (wd.interval_min || 2) + ' 分钟') : '已停用');
+		this.refs.kpiWd.setBadge(wdEnabled ? (lastOk ? '探活正常' : (last ? '存在告警' : '已启用')) : '已停用',
+			wdEnabled ? (last && !lastOk ? 'warn' : 'ok') : 'warn');
+		this.refs.kpiWd.setMeta(
+			(last && last.ts) ? ('最近 ' + last.ts.replace('T', ' ').slice(0, 19)) : '等待首次巡检记录',
+			'守护 ' + activeSvcs.length + ' 项服务 · 阈值 ' + (wd.fail_threshold || 2) + ' 次'
+		);
 
+		// Populate Cron form (pad minutes with 00)
 		var cr = d.cron || {};
 		var r = cr.rules || {};
 		var rEn = r.enabled !== false;
+		var rDow = String(r.dow !== undefined ? r.dow : '0');
+		var rHr = (r.hour !== undefined ? r.hour : 4);
+		var rMin = (r.minute !== undefined ? r.minute : 30);
 		this.refs.crRulesEn.checked = rEn;
-		this.refs.crRulesDow.value = String(r.dow !== undefined ? r.dow : '0');
-		this.refs.crRulesHr.value = (r.hour !== undefined ? r.hour : 4);
-		this.refs.crRulesMin.value = (r.minute !== undefined ? r.minute : 30);
+		this.refs.crRulesDow.value = rDow;
+		this.refs.crRulesHr.value = pad2(rHr);
+		this.refs.crRulesMin.value = pad2(rMin);
 
 		var m = cr.magpie || {};
 		var mEn = m.enabled !== false;
+		var mDow = String(m.dow !== undefined ? m.dow : '0');
+		var mHr = (m.hour !== undefined ? m.hour : 5);
+		var mMin = (m.minute !== undefined ? m.minute : 0);
 		this.refs.crMagpieEn.checked = mEn;
-		this.refs.crMagpieDow.value = String(m.dow !== undefined ? m.dow : '0');
-		this.refs.crMagpieHr.value = (m.hour !== undefined ? m.hour : 5);
-		this.refs.crMagpieMin.value = (m.minute !== undefined ? m.minute : 0);
+		this.refs.crMagpieDow.value = mDow;
+		this.refs.crMagpieHr.value = pad2(mHr);
+		this.refs.crMagpieMin.value = pad2(mMin);
 
-		// KPI 2: Cron Tasks
+		// KPI 2: Cron Tasks (explicitly distinguish 2 update tasks vs Watchdog heartbeat)
 		var cronOn = (rEn ? 1 : 0) + (mEn ? 1 : 0);
-		this.refs.kpiCronBadge.textContent = 'crontabs/root';
-		this.refs.kpiCronBadge.className = 'n1-ov-badge ' + (cronOn === 2 ? 'ok' : (cronOn > 0 ? 'info' : 'warn'));
-		this.refs.kpiCronHero.textContent = cronOn + ' / 2 启用';
-		this.refs.kpiCronMeta1.textContent = '规则：' + (rEn ? (dowLabel(r.dow !== undefined ? r.dow : '0') + ' ' + pad2(r.hour !== undefined ? r.hour : 4) + ':' + pad2(r.minute !== undefined ? r.minute : 30)) : '已停用');
-		this.refs.kpiCronMeta2.textContent = 'Magpie：' + (mEn ? (dowLabel(m.dow !== undefined ? m.dow : '0') + ' ' + pad2(m.hour !== undefined ? m.hour : 5) + ':' + pad2(m.minute !== undefined ? m.minute : 0)) : '已停用');
+		this.refs.kpiCron.setValue(cronOn + ' / 2 项更新');
+		this.refs.kpiCron.setBadge(wdEnabled ? '含守护共 ' + (cronOn + 1) + ' 项' : '仅更新任务',
+			cronOn === 2 ? 'ok' : (cronOn > 0 ? 'info' : 'warn'));
+		this.refs.kpiCron.setMeta(
+			'规则：' + (rEn ? (dowLabel(rDow) + ' ' + pad2(rHr) + ':' + pad2(rMin)) : '已停用'),
+			'Magpie：' + (mEn ? (dowLabel(mDow) + ' ' + pad2(mHr) + ':' + pad2(mMin)) : '已停用')
+		);
 
 		// KPI 3: Logs
-		this.refs.kpiLogHero.textContent = this.logKind;
+		this.refs.kpiLog.setValue(this.logKind);
+		this.refs.kpiLog.setBadge(LOG_SOURCES.length + ' 源可选', 'info');
+		this.refs.kpiLog.setMeta('按行数与关键字防抖检索', '输出前已全量脱敏密钥/UUID');
 
 		// KPI 4: Snapshot
 		var snap = d.snapshot || {};
@@ -189,21 +241,48 @@ return view.extend({
 				+ ' · 大小 ' + n1api.fmtBytes(snap.size_bytes)
 				+ ' · 生成于 ' + (snap.mtime || '—');
 			this.refs.snapDlBtn.disabled = false;
-			this.refs.kpiSnapBadge.textContent = '可下载';
-			this.refs.kpiSnapBadge.className = 'n1-ov-badge ok';
-			this.refs.kpiSnapHero.textContent = n1api.fmtBytes(snap.size_bytes);
-			this.refs.kpiSnapMeta1.textContent = '生成于 ' + (snap.mtime || '—');
-			this.refs.kpiSnapMeta2.textContent = '零密钥 · 零二进制安全归档';
+			this.refs.kpiSnap.setValue(n1api.fmtBytes(snap.size_bytes));
+			this.refs.kpiSnap.setBadge('可下载', 'ok');
+			this.refs.kpiSnap.setMeta('生成于 ' + (snap.mtime || '—'), '零密钥 · 零 UUID 安全归档');
 		}
 		else {
-			this.refs.snapMeta.textContent = '尚未生成快照。将打包 /mnt/mmcblk2p4 关键配置，自动排除二进制与全部密钥文件。';
+			this.refs.snapMeta.textContent = '尚未生成快照。将打包 /mnt/mmcblk2p4 核心配置，自动排除大二进制与全部密钥/UUID。';
 			this.refs.snapDlBtn.disabled = true;
-			this.refs.kpiSnapBadge.textContent = '未生成';
-			this.refs.kpiSnapBadge.className = 'n1-ov-badge';
-			this.refs.kpiSnapHero.textContent = '暂无快照';
-			this.refs.kpiSnapMeta1.textContent = '点击下方一键打包脱敏配置';
-			this.refs.kpiSnapMeta2.textContent = '自动排除二进制与全部密钥';
+			this.refs.kpiSnap.setValue('暂无快照');
+			this.refs.kpiSnap.setBadge('未生成', '');
+			this.refs.kpiSnap.setMeta('点击「脱敏配置快照」一键打包', '自动排除二进制与敏感凭据');
 		}
+
+		if (this.scheduleValidator) this.scheduleValidator.clearAll();
+		if (this.actionDock) this.actionDock.setDirty(false, '配置已同步');
+	},
+
+	markScheduleDirty: function() {
+		if (this.actionDock) this.actionDock.setDirty(true, '守护 / 定时配置有未保存修改');
+	},
+
+	renderLogLines: function(text, emptyMsg) {
+		var box = this.refs.logPre;
+		if (!box) return;
+		clearChildren(box);
+		if (!text) {
+			box.appendChild(E('span', { 'class': 'n1-muted' }, emptyMsg || '当前暂无日志记录。'));
+			return;
+		}
+		var lines = text.split(/\r?\n/);
+		if (lines.length && lines[lines.length - 1] === '') lines.pop();
+		var frag = document.createDocumentFragment();
+		for (var i = 0; i < lines.length; i++) {
+			var span = document.createElement('span');
+			span.className = classifyLogLine(lines[i]);
+			span.textContent = lines[i];
+			frag.appendChild(span);
+		}
+		box.appendChild(frag);
+		// Auto-scroll to bottom so the newest entries are immediately visible (fixes P1 #9)
+		window.requestAnimationFrame(function() {
+			box.scrollTop = box.scrollHeight;
+		});
 	},
 
 	loadLogs: function() {
@@ -211,9 +290,9 @@ return view.extend({
 		var kind = this.logKind;
 		var lines = this.refs.logLines ? this.refs.logLines.value : '100';
 		var filter = this.refs.logFilter ? (this.refs.logFilter.value || '').trim() : '';
+		var seq = this.logGuard ? this.logGuard.next() : 0;
 
-		if (this.refs.kpiLogHero)
-			this.refs.kpiLogHero.textContent = kind;
+		if (this.refs.kpiLog) this.refs.kpiLog.setValue(kind);
 
 		Object.keys(this.refs.logTabs || {}).forEach(function(id) {
 			var active = (id === kind);
@@ -224,87 +303,125 @@ return view.extend({
 		if (this.refs.logClearBtn)
 			this.refs.logClearBtn.style.display = filter ? '' : 'none';
 
-		this.refs.logPre.textContent = '正在读取 ' + kind + ' 日志…';
+		this.logRawText = '';
+		this.renderLogLines('', '正在读取 ' + kind + ' 日志…');
+
 		return n1api.call('logs', [ kind, String(lines), filter ]).then(function(res) {
-			if (!res.ok) {
-				self.refs.logPre.textContent = '读取日志失败：' + (res.message || '请稍后重试');
-				return;
+			if (!self.logGuard || !self.logGuard.isMounted(self.rootEl)) return res;
+			if (!self.logGuard.isCurrent(seq)) return res;
+
+			if (!res || !res.ok) {
+				self.logRawText = '';
+				self.renderLogLines('', '读取日志失败：' + ((res && res.message) || '请稍后重试'));
+				return res;
 			}
 			if (res.content && res.content.length) {
-				self.refs.logPre.textContent = res.content;
+				self.logRawText = res.content;
+				self.renderLogLines(res.content);
 			}
 			else if (filter) {
-				self.refs.logPre.textContent = '在 ' + kind + ' 日志中未找到包含「' + filter + '」的记录。请清空关键字或增加显示行数后重试。';
+				self.logRawText = '';
+				self.renderLogLines('', '在 ' + kind + ' 日志中未找到包含「' + filter + '」的记录，可清空筛选或增加显示行数后重试。');
 			}
 			else {
-				self.refs.logPre.textContent = '当前 ' + kind + ' 暂无日志记录。';
+				self.logRawText = '';
+				self.renderLogLines('', '当前 ' + kind + ' 暂无日志记录。');
 			}
+			return res;
+		}).catch(function() {
+			if (!self.logGuard || !self.logGuard.isCurrent(seq)) return null;
+			self.logRawText = '';
+			self.renderLogLines('', '读取日志请求异常，请点击刷新重试。');
+			return null;
 		});
 	},
 
-	handleSaveWatchdog: function(ev) {
+	handleSaveScheduleAll: function() {
 		var self = this;
-		var btn = ev.currentTarget;
+		if (this.scheduleValidator && !this.scheduleValidator.validateAll()) {
+			n1api.toast('请先修正标红的参数范围错误', 'warning');
+			return;
+		}
+
 		var svcs = [];
 		WD_SERVICES.forEach(function(s) {
 			if (self.refs.wdSvcs[s.id] && self.refs.wdSvcs[s.id].checked)
 				svcs.push(s.id);
 		});
-		var payload = {
+		if (!svcs.length) {
+			n1api.toast('请至少勾选 1 项 Watchdog 监控服务', 'warning');
+			return;
+		}
+
+		var wdPayload = {
 			enabled: !!this.refs.wdEnabled.checked,
-			interval_min: parseInt(this.refs.wdInterval.value, 10) || 2,
-			fail_threshold: parseInt(this.refs.wdFail.value, 10) || 2,
-			cooldown_window: parseInt(this.refs.wdCoolWin.value, 10) || 600,
-			cooldown_max: parseInt(this.refs.wdCoolMax.value, 10) || 2,
-			dns_test_domain: (this.refs.wdDnsDom.value || 'www.baidu.com').trim(),
+			interval_min: parseIntStrict(this.refs.wdInterval.value),
+			fail_threshold: parseIntStrict(this.refs.wdFail.value),
+			cooldown_window: parseIntStrict(this.refs.wdCoolWin.value),
+			cooldown_max: parseIntStrict(this.refs.wdCoolMax.value),
+			dns_test_domain: (this.refs.wdDnsDom.value || '').trim(),
 			services: svcs
 		};
-		btn.disabled = true;
-		n1api.callJson('ops-save-watchdog', payload).then(function(res) {
-			btn.disabled = false;
-			n1api.toast(res.message || (res.ok ? 'Watchdog 参数已保存' : '保存失败，请检查数值范围'), res.ok ? 'ok' : 'danger');
-			if (res.ok) return self.reloadInfo(false);
+
+		var cronPayload = {
+			rules: {
+				enabled: !!this.refs.crRulesEn.checked,
+				dow: this.refs.crRulesDow.value,
+				hour: parseIntStrict(this.refs.crRulesHr.value),
+				minute: parseIntStrict(this.refs.crRulesMin.value)
+			},
+			magpie: {
+				enabled: !!this.refs.crMagpieEn.checked,
+				dow: this.refs.crMagpieDow.value,
+				hour: parseIntStrict(this.refs.crMagpieHr.value),
+				minute: parseIntStrict(this.refs.crMagpieMin.value)
+			}
+		};
+
+		if (this.actionDock) this.actionDock.setBusy('save', true, '保存中…');
+		n1api.callJson('ops-save-watchdog', wdPayload).then(function(wdRes) {
+			if (!wdRes || !wdRes.ok) {
+				if (self.actionDock) self.actionDock.setBusy('save', false);
+				n1api.toast((wdRes && wdRes.message) || 'Watchdog 参数保存失败', 'danger');
+				return null;
+			}
+			return n1api.callJson('ops-save-cron', cronPayload).then(function(crRes) {
+				if (self.actionDock) self.actionDock.setBusy('save', false);
+				if (!crRes || !crRes.ok) {
+					n1api.toast((crRes && crRes.message) || 'Cron 调度保存失败', 'danger');
+					return null;
+				}
+				n1api.toast('Watchdog 与定时任务已保存并重载 cron', 'ok');
+				return self.reloadInfo(false);
+			});
+		}).catch(function() {
+			if (self.actionDock) self.actionDock.setBusy('save', false);
+			n1api.toast('保存配置请求异常', 'danger');
 		});
 	},
 
 	handleWatchdogDry: function(ev) {
 		var self = this;
-		var btn = ev.currentTarget;
-		btn.disabled = true;
+		var btn = ev && ev.currentTarget;
+		if (btn) btn.disabled = true;
 		this.refs.dryOut.style.display = '';
 		this.refs.dryOut.textContent = '正在执行 watchdog.sh --dry-run（仅探活不重启）…';
 		n1api.call('ops-watchdog-dry').then(function(res) {
-			btn.disabled = false;
+			if (btn) btn.disabled = false;
+			if (!res) {
+				self.refs.dryOut.textContent = '演练返回空响应，请稍后重试。';
+				return;
+			}
 			var st = res.state || {};
 			var header = '演练结果：' + (res.message || '') + ' (exit ' + res.exit_code + ')'
 				+ (st.ts ? ('\n探活快照：mosdns=' + st.mosdns + ', mihomo=' + st.mihomo + ', n1-tproxy=' + st['n1-tproxy'] + ' @ ' + st.ts) : '');
 			self.refs.dryOut.textContent = header + (res.log_tail ? ('\n\n--- 最近日志 ---\n' + res.log_tail) : '');
+			self.refs.dryOut.scrollTop = self.refs.dryOut.scrollHeight;
 			n1api.toast(res.message || 'Watchdog 演练完成', res.ok ? 'ok' : 'warning');
-		});
-	},
-
-	handleSaveCron: function(ev) {
-		var self = this;
-		var btn = ev.currentTarget;
-		var payload = {
-			rules: {
-				enabled: !!this.refs.crRulesEn.checked,
-				dow: this.refs.crRulesDow.value,
-				hour: parseInt(this.refs.crRulesHr.value, 10) || 0,
-				minute: parseInt(this.refs.crRulesMin.value, 10) || 0
-			},
-			magpie: {
-				enabled: !!this.refs.crMagpieEn.checked,
-				dow: this.refs.crMagpieDow.value,
-				hour: parseInt(this.refs.crMagpieHr.value, 10) || 0,
-				minute: parseInt(this.refs.crMagpieMin.value, 10) || 0
-			}
-		};
-		btn.disabled = true;
-		n1api.callJson('ops-save-cron', payload).then(function(res) {
-			btn.disabled = false;
-			n1api.toast(res.message || (res.ok ? '定时任务已保存并重载 cron' : '保存失败，请检查时间范围'), res.ok ? 'ok' : 'danger');
-			if (res.ok) return self.reloadInfo(false);
+		}).catch(function() {
+			if (btn) btn.disabled = false;
+			self.refs.dryOut.textContent = 'Watchdog 演练请求异常。';
+			n1api.toast('Watchdog 演练请求异常', 'danger');
 		});
 	},
 
@@ -312,13 +429,18 @@ return view.extend({
 		var self = this;
 		var btn = ev.currentTarget;
 		btn.disabled = true;
+		var logTarget = (target === 'rules') ? 'update-rules' : 'update-magpie';
 		n1api.call('ops-run-cron', [ target ]).then(function(res) {
 			btn.disabled = false;
-			n1api.toast(res.message || '已触发后台任务', res.ok ? 'ok' : 'warning');
-			if (res.ok) {
-				self.logKind = (target === 'rules') ? 'update-rules' : 'update-magpie';
-				window.setTimeout(function() { self.loadLogs(); }, 1200);
+			n1api.toast((res && res.message) || '已触发后台任务', (res && res.ok) ? 'ok' : 'warning');
+			if (res && res.ok) {
+				self.refs.cronRunNoticeText.textContent = '已在后台启动 ' + (target === 'rules' ? '规则与订阅更新' : 'Magpie 自动更新') + '，可立即切至实时日志查看输出。';
+				self.refs.cronRunJumpBtn.setAttribute('data-log-kind', logTarget);
+				self.refs.cronRunNotice.style.display = '';
 			}
+		}).catch(function() {
+			btn.disabled = false;
+			n1api.toast('触发后台任务异常', 'danger');
 		});
 	},
 
@@ -328,12 +450,16 @@ return view.extend({
 		btn.disabled = true;
 		n1api.call('ops-snapshot').then(function(res) {
 			btn.disabled = false;
-			n1api.toast(res.message || (res.ok ? '脱敏快照已生成' : '生成快照失败，请检查 /tmp 空间'), res.ok ? 'ok' : 'danger');
-			if (res.ok && Array.isArray(res.files)) {
+			n1api.toast((res && res.message) || ((res && res.ok) ? '脱敏快照已生成' : '生成快照失败，请检查 /tmp 空间'),
+				(res && res.ok) ? 'ok' : 'danger');
+			if (res && res.ok && Array.isArray(res.files)) {
 				self.refs.snapFiles.style.display = '';
-				self.refs.snapFiles.textContent = '已打包文件（共 ' + res.files.length + ' 项，零密钥 / 零二进制）：\n' + res.files.join('\n');
+				self.refs.snapFiles.textContent = '已打包文件（共 ' + res.files.length + ' 项，已全部脱敏）：\n' + res.files.join('\n');
 			}
 			return self.reloadInfo(false);
+		}).catch(function() {
+			btn.disabled = false;
+			n1api.toast('生成快照请求异常', 'danger');
 		});
 	},
 
@@ -342,19 +468,24 @@ return view.extend({
 		btn.disabled = true;
 		n1api.call('ops-snapshot-download').then(function(res) {
 			btn.disabled = false;
-			if (!res.ok || !res.base64) {
-				n1api.toast(res.message || '下载快照失败，请先重新生成快照', 'danger');
+			if (!res || !res.ok || !res.base64) {
+				n1api.toast((res && res.message) || '下载快照失败，请先重新生成快照', 'danger');
 				return;
 			}
 			downloadBase64(res.filename, res.base64);
 			n1api.toast('已开始下载：' + res.filename, 'ok');
+		}).catch(function() {
+			btn.disabled = false;
+			n1api.toast('下载快照请求异常', 'danger');
 		});
 	},
 
-	render: function(initial) {
+	render: function() {
 		var self = this;
-		this.data = (initial && initial[0]) || {};
-		var initLog = (initial && initial[1]) || {};
+		n1api.ensureCss();
+
+		this.infoGuard = n1api.createRequestGuard();
+		this.logGuard = n1api.createRequestGuard();
 		this.refs = { wdSvcs: {}, logTabs: {} };
 
 		var ids = {
@@ -367,129 +498,43 @@ return view.extend({
 			logFilter: n1api.uid('ops-logfilter')
 		};
 
-		this.refs.shellHeader = n1api.renderShellHeader('ops', {
+		// ===== 1. Unified Topbar + Mobile Bottom 6-Icon Dock =====
+		this.shellHeader = n1api.renderShellHeader('ops', {
 			statusLevel: 'ok',
-			statusText: '在线',
-			refreshText: '刷新全部',
+			statusText: '检测中',
+			refreshText: '刷新',
 			metaPillText: 'Watchdog & Cron',
 			onRefresh: function() {
 				self.reloadInfo(true);
-				self.loadLogs();
+				if (self.subTabs && self.subTabs.getActive() === 'logs')
+					self.loadLogs();
 			}
 		});
 
-		this.refs.svcStateBadge = E('span', { 'class': 'n1-ov-badge ok' }, '守护心跳正常');
-		this.refs.refreshIcon = n1api.icon('refresh', 14);
-		this.refs.doctorPanel = n1api.createDoctorPanel({ collapsible: false });
+		this.refs.svcStateBadge = E('span', { 'class': 'n1-badge' }, '检测中…');
 
-		var actionBar = E('div', { 'class': 'n1-ov-actionbar' }, [
-			E('div', { 'class': 'n1-ov-subtitle-wrap' }, [
-				E('p', { 'class': 'n1-ov-subtitle' }, '一键执行 8 项全链路体检、调整 Watchdog 守护策略、可视化编辑 Cron 定时任务、检索 7 源脱敏日志并导出快照'),
+		// Clean Action Bar (No duplicate Doctor or Refresh buttons)
+		var actionBar = E('div', { 'class': 'n1-actionbar' }, [
+			E('div', { 'class': 'n1-subtitle-wrap' }, [
+				E('p', { 'class': 'n1-subtitle' }, '集中检索 7 源脱敏日志、执行全链路体检、配置 Watchdog 守护与 Cron 调度并导出安全快照'),
 				this.refs.svcStateBadge
-			]),
-			E('div', { 'class': 'n1-ov-actions' }, [
-				E('button', {
-					'type': 'button',
-					'class': 'n1-ov-btn',
-					'click': function() {
-						self.reloadInfo(true);
-						self.loadLogs();
-					}
-				}, [ this.refs.refreshIcon, '刷新全部' ]),
-				E('button', {
-					'type': 'button',
-					'class': 'n1-ov-btn',
-					'click': function(ev) { self.handleWatchdogDry(ev); }
-				}, [ n1api.icon('bolt', 14), '运行 --dry-run' ]),
-				E('button', {
-					'type': 'button',
-					'class': 'n1-ov-btn n1-ov-btn-primary',
-					'click': function(ev) { self.refs.doctorPanel.run(ev.currentTarget); }
-				}, [ n1api.ovIcon('check-circle', 14), '一键全链路体检' ])
 			])
 		]);
 
-		// 4-Column Compact KPI Strip
-		this.refs.kpiWdBadge = E('span', { 'class': 'n1-ov-badge ok' }, '探活正常');
-		this.refs.kpiWdHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '每 2 分钟');
-		this.refs.kpiWdMeta1 = E('div', {}, '最近巡检 —');
-		this.refs.kpiWdMeta2 = E('div', {}, '守护 —');
+		// ===== 2. Top 4 Compact KPI Cards (Neutral Skeleton Default) =====
+		this.refs.kpiWd = n1api.createKpiCard({ title: 'Watchdog 心跳', icon: 'shield', loading: true, compact: true });
+		this.refs.kpiCron = n1api.createKpiCard({ title: '定时任务调度', icon: 'clock', loading: true, compact: true });
+		this.refs.kpiLog = n1api.createKpiCard({ title: '脱敏日志源', icon: 'terminal', loading: true, compact: true });
+		this.refs.kpiSnap = n1api.createKpiCard({ title: '配置快照归档', icon: 'download', loading: true, compact: true });
 
-		this.refs.kpiCronBadge = E('span', { 'class': 'n1-ov-badge ok' }, 'crontabs/root');
-		this.refs.kpiCronHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '— / 2 启用');
-		this.refs.kpiCronMeta1 = E('div', {}, '规则 —');
-		this.refs.kpiCronMeta2 = E('div', {}, 'Magpie —');
-
-		this.refs.kpiLogHero = E('div', { 'class': 'n1-ov-kpi-hero' }, this.logKind);
-
-		this.refs.kpiSnapBadge = E('span', { 'class': 'n1-ov-badge' }, '未生成');
-		this.refs.kpiSnapHero = E('div', { 'class': 'n1-ov-kpi-hero' }, '暂无快照');
-		this.refs.kpiSnapMeta1 = E('div', {}, '一键打包持久化配置');
-		this.refs.kpiSnapMeta2 = E('div', {}, '自动排除密钥与二进制');
-
-		var kpiGrid = E('section', { 'class': 'n1-ov-kpi-grid-4', 'aria-label': '运维守护与日志核心指标' }, [
-			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
-				E('div', { 'class': 'n1-ov-kpi-head' }, [
-					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('shield', 15), 'Watchdog 心跳' ]),
-					this.refs.kpiWdBadge
-				]),
-				this.refs.kpiWdHero,
-				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiWdMeta1, this.refs.kpiWdMeta2 ])
-			]),
-			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
-				E('div', { 'class': 'n1-ov-kpi-head' }, [
-					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('clock', 15), '定时任务调度' ]),
-					this.refs.kpiCronBadge
-				]),
-				this.refs.kpiCronHero,
-				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiCronMeta1, this.refs.kpiCronMeta2 ])
-			]),
-			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
-				E('div', { 'class': 'n1-ov-kpi-head' }, [
-					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('terminal', 15), '脱敏日志源' ]),
-					E('span', { 'class': 'n1-ov-badge info' }, LOG_SOURCES.length + ' 源可选')
-				]),
-				this.refs.kpiLogHero,
-				E('div', { 'class': 'n1-ov-kpi-meta' }, [
-					E('div', {}, '支持按行数与关键字实时筛选'),
-					E('div', {}, '后端输出前自动脱敏密钥与 Token')
-				])
-			]),
-			E('div', { 'class': 'n1-ov-kpi-card is-compact' }, [
-				E('div', { 'class': 'n1-ov-kpi-head' }, [
-					E('span', { 'class': 'n1-ov-kpi-title' }, [ n1api.icon('download', 15), '配置快照归档' ]),
-					this.refs.kpiSnapBadge
-				]),
-				this.refs.kpiSnapHero,
-				E('div', { 'class': 'n1-ov-kpi-meta' }, [ this.refs.kpiSnapMeta1, this.refs.kpiSnapMeta2 ])
-			])
+		var kpiGrid = E('section', { 'class': 'n1-kpi-grid cols-4', 'aria-label': '运维守护与日志核心指标' }, [
+			this.refs.kpiWd.el,
+			this.refs.kpiCron.el,
+			this.refs.kpiLog.el,
+			this.refs.kpiSnap.el
 		]);
 
-		this.refs.wdEnabled = E('input', { 'type': 'checkbox' });
-		this.refs.wdInterval = E('input', { 'id': ids.wdInt, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '1', 'max': '60' });
-		this.refs.wdFail = E('input', { 'id': ids.wdFail, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '1', 'max': '10' });
-		this.refs.wdCoolWin = E('input', { 'id': ids.wdCwin, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '60', 'max': '86400' });
-		this.refs.wdCoolMax = E('input', { 'id': ids.wdCmax, 'type': 'number', 'class': 'n1-input is-mono n1-input-sm', 'min': '1', 'max': '20' });
-		this.refs.wdDnsDom = E('input', { 'id': ids.wdDom, 'type': 'text', 'class': 'n1-input is-mono n1-input-md', 'placeholder': 'www.baidu.com' });
-		this.refs.wdLast = E('div', { 'class': 'n1-subcard n1-mono n1-text-secondary' }, '');
-		this.refs.dryOut = E('pre', { 'class': 'n1-log', 'aria-live': 'polite', 'style': 'display:none;max-height:14rem' }, '');
-
-		var svcChecks = E('div', { 'class': 'n1-inline-row' }, WD_SERVICES.map(function(s) {
-			var chk = E('input', { 'type': 'checkbox' });
-			self.refs.wdSvcs[s.id] = chk;
-			return E('label', { 'class': 'n1-check-label', 'style': 'margin-inline-end:8px' }, [ chk, E('span', {}, s.label) ]);
-		}));
-
-		this.refs.crRulesEn = E('input', { 'type': 'checkbox' });
-		this.refs.crRulesDow = makeDowSelect('规则与订阅更新周期');
-		this.refs.crRulesHr = E('input', { 'type': 'number', 'class': 'n1-input is-mono', 'style': 'width:76px', 'min': '0', 'max': '23', 'aria-label': '规则更新小时' });
-		this.refs.crRulesMin = E('input', { 'type': 'number', 'class': 'n1-input is-mono', 'style': 'width:76px', 'min': '0', 'max': '59', 'aria-label': '规则更新分钟' });
-
-		this.refs.crMagpieEn = E('input', { 'type': 'checkbox' });
-		this.refs.crMagpieDow = makeDowSelect('Magpie 自动更新周期');
-		this.refs.crMagpieHr = E('input', { 'type': 'number', 'class': 'n1-input is-mono', 'style': 'width:76px', 'min': '0', 'max': '23', 'aria-label': 'Magpie 更新小时' });
-		this.refs.crMagpieMin = E('input', { 'type': 'number', 'class': 'n1-input is-mono', 'style': 'width:76px', 'min': '0', 'max': '59', 'aria-label': 'Magpie 更新分钟' });
-
+		// ===== Sub-tab 1: 实时日志 (#logs) =====
 		var logTabBar = E('div', { 'class': 'n1-pill-list', 'role': 'group', 'aria-label': '选择日志来源' }, LOG_SOURCES.map(function(src) {
 			var isAct = (src.id === self.logKind);
 			var btn = E('button', {
@@ -507,7 +552,7 @@ return view.extend({
 
 		this.refs.logLines = E('select', {
 			'id': ids.logLines,
-			'class': 'n1-select n1-select-auto',
+			'class': 'n1-select is-auto',
 			'aria-label': '显示日志行数',
 			'change': function() { self.loadLogs(); }
 		}, [
@@ -515,168 +560,380 @@ return view.extend({
 			E('option', { 'value': '200' }, '最近 200 行'),
 			E('option', { 'value': '500' }, '最近 500 行')
 		]);
+
 		this.refs.logFilter = E('input', {
 			'id': ids.logFilter,
 			'type': 'text',
 			'class': 'n1-input',
 			'aria-label': '日志关键字过滤',
-			'placeholder': '按关键字过滤（不区分大小写）',
+			'placeholder': '按关键字过滤（自动防抖，不区分大小写）',
+			'input': function() {
+				if (self.filterTimer) window.clearTimeout(self.filterTimer);
+				self.filterTimer = window.setTimeout(function() {
+					self.filterTimer = null;
+					self.loadLogs();
+				}, 320);
+			},
 			'keydown': function(ev) {
 				if (ev.key === 'Enter') {
 					ev.preventDefault();
+					if (self.filterTimer) {
+						window.clearTimeout(self.filterTimer);
+						self.filterTimer = null;
+					}
 					self.loadLogs();
 				}
 			}
 		});
+
 		this.refs.logClearBtn = E('button', {
 			'type': 'button',
-			'class': 'n1-btn n1-btn-ghost',
+			'class': 'n1-btn is-ghost is-sm',
 			'style': 'display:none',
 			'click': function() {
 				self.refs.logFilter.value = '';
 				self.loadLogs();
 			}
-		}, '清空筛选');
-		this.refs.logPre = E('pre', { 'class': 'n1-log', 'aria-live': 'polite' },
-			(initLog.ok && initLog.content) ? initLog.content : '当前暂无日志记录。');
+		}, '清空');
 
-		this.refs.snapMeta = E('div', { 'class': 'n1-subcard n1-mono n1-text-secondary' }, '');
-		this.refs.snapFiles = E('pre', { 'class': 'n1-log', 'style': 'display:none;max-height:12rem' }, '');
-		this.refs.snapDlBtn = E('button', {
-			'type': 'button',
-			'class': 'n1-btn has-icon',
-			'click': function(ev) { self.handleSnapshotDownload(ev); }
-		}, [ n1api.icon('download', 14), '下载快照（.tar.gz）' ]);
+		var wrapCheck = E('input', { 'type': 'checkbox', 'checked': 'checked' });
+		wrapCheck.addEventListener('change', function() {
+			self.logWrap = !!wrapCheck.checked;
+			if (self.refs.logPre) {
+				if (self.logWrap) self.refs.logPre.classList.remove('is-nowrap');
+				else self.refs.logPre.classList.add('is-nowrap');
+			}
+		});
 
-		var node = E('div', { 'class': 'cbi-map n1-app n1-ov-app' }, [
-			n1api.dashboardCss(),
-			this.refs.shellHeader.el,
-			E('div', { 'class': 'n1-ov-body' }, [
-				actionBar,
-				kpiGrid,
+		var copyLogBtn = n1api.copyButton(function() {
+			return self.logRawText;
+		}, {
+			label: '一键复制',
+			doneLabel: '已复制',
+			toastMsg: '已复制当前脱敏日志到剪贴板'
+		});
 
-				this.refs.doctorPanel.el,
+		this.refs.logPre = E('pre', { 'class': 'n1-log-console', 'aria-live': 'polite' }, '正在读取日志…');
 
-				E('section', { 'class': 'n1-section', 'aria-label': 'Watchdog 守护自愈参数' }, [
-					E('div', { 'class': 'n1-section-header' }, [
-						E('div', {}, [
-							E('h3', {}, [ n1api.icon('shield', 16), 'Watchdog 守护自愈' ]),
-							E('p', { 'class': 'n1-section-desc' }, '周期探测核心服务与本地 53 解析，达到失败阈值时在冷却窗口内自动拉起。')
-						])
-					]),
-					this.refs.wdLast,
-					E('div', { 'class': 'n1-form' }, [
-						n1api.formRow({
-							label: '守护状态',
-							control: E('label', { 'class': 'n1-check-label' }, [ this.refs.wdEnabled, E('span', {}, '启用定时探活与故障自愈') ])
-						}),
-						n1api.formRow({ label: '探活间隔（分钟）', forId: ids.wdInt, control: this.refs.wdInterval, hint: '支持 1–60 分钟。' }),
-						n1api.formRow({ label: '连续失败阈值（次）', forId: ids.wdFail, control: this.refs.wdFail }),
-						n1api.formRow({ label: '冷却窗口（秒）', forId: ids.wdCwin, control: this.refs.wdCoolWin }),
-						n1api.formRow({ label: '窗口内最大重启数', forId: ids.wdCmax, control: this.refs.wdCoolMax }),
-						n1api.formRow({ label: 'DNS 探活测试域名', forId: ids.wdDom, control: this.refs.wdDnsDom }),
-						n1api.formRow({ label: '监控服务列表', control: svcChecks })
-					]),
-					E('div', { 'class': 'n1-actions' }, [
+		var logsPanel = E('div', {}, [
+			E('section', { 'class': 'n1-card', 'aria-label': '多源脱敏实时日志' }, [
+				E('div', { 'class': 'n1-card-head' }, [
+					E('h3', { 'class': 'n1-card-title' }, [ n1api.icon('terminal', 16), E('span', {}, '多源脱敏实时日志') ]),
+					E('div', { 'class': 'n1-inline-row' }, [
+						E('label', { 'class': 'n1-check-label' }, [ wrapCheck, E('span', {}, '自动换行') ]),
+						copyLogBtn,
 						E('button', {
 							'type': 'button',
-							'class': 'n1-btn n1-btn-primary has-icon',
-							'click': function(ev) { self.handleSaveWatchdog(ev); }
-						}, [ n1api.icon('save', 14), '保存守护参数' ]),
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn has-icon',
-							'click': function(ev) { self.handleWatchdogDry(ev); }
-						}, [ n1api.icon('bolt', 14), '运行 --dry-run 演练' ])
-					]),
-					this.refs.dryOut
-				]),
-
-				E('section', { 'class': 'n1-section', 'aria-label': '定时任务可视化编辑' }, [
-					E('div', { 'class': 'n1-section-header' }, [
-						E('div', {}, [
-							E('h3', {}, [ n1api.icon('clock', 16), '定时任务调度（/etc/crontabs/root）' ]),
-							E('p', { 'class': 'n1-section-desc' }, '可视化配置每周或每日更新计划，支持随时手动触发一次后台运行。')
-						])
-					]),
-					E('div', { 'class': 'n1-subcard' }, [
-						E('div', { 'class': 'n1-ov-cron-row' }, [
-							E('label', { 'class': 'n1-check-label', 'style': 'min-width:170px;font-weight:600' }, [
-								this.refs.crRulesEn, E('span', {}, '规则与订阅自动更新')
-							]),
-							E('div', { 'class': 'n1-ov-cron-fields' }, [
-								this.refs.crRulesDow,
-								E('span', { 'class': 'n1-muted' }, '时'), this.refs.crRulesHr,
-								E('span', { 'class': 'n1-muted' }, '分'), this.refs.crRulesMin,
-								E('button', {
-									'type': 'button',
-									'class': 'n1-btn n1-btn-sm has-icon',
-									'click': function(ev) { self.handleRunCron('rules', ev); }
-								}, [ n1api.icon('bolt', 13), '立即运行' ])
-							])
-						])
-					]),
-					E('div', { 'class': 'n1-subcard' }, [
-						E('div', { 'class': 'n1-ov-cron-row' }, [
-							E('label', { 'class': 'n1-check-label', 'style': 'min-width:170px;font-weight:600' }, [
-								this.refs.crMagpieEn, E('span', {}, 'Magpie 自动更新')
-							]),
-							E('div', { 'class': 'n1-ov-cron-fields' }, [
-								this.refs.crMagpieDow,
-								E('span', { 'class': 'n1-muted' }, '时'), this.refs.crMagpieHr,
-								E('span', { 'class': 'n1-muted' }, '分'), this.refs.crMagpieMin,
-								E('button', {
-									'type': 'button',
-									'class': 'n1-btn n1-btn-sm has-icon',
-									'click': function(ev) { self.handleRunCron('magpie', ev); }
-								}, [ n1api.icon('bolt', 13), '立即运行' ])
-							])
-						])
-					]),
-					E('div', { 'class': 'n1-actions' }, [
-						E('button', {
-							'type': 'button',
-							'class': 'n1-btn n1-btn-primary has-icon',
-							'click': function(ev) { self.handleSaveCron(ev); }
-						}, [ n1api.icon('save', 14), '保存并重载 Cron' ])
+							'class': 'n1-btn is-sm',
+							'click': function() { self.loadLogs(); }
+						}, [ n1api.icon('refresh', 13), E('span', {}, '刷新日志') ])
 					])
 				]),
-
-				E('section', { 'class': 'n1-section', 'aria-label': '多源脱敏日志查看器' }, [
-					E('div', { 'class': 'n1-section-header' }, [
-						E('div', {}, [
-							E('h3', {}, [ n1api.icon('terminal', 16), '多源脱敏日志' ]),
-							E('p', { 'class': 'n1-section-desc' }, '支持 7 类核心日志在线过滤，所有敏感凭据与 Token 在后端输出前均自动脱敏。')
-						])
-					]),
+				E('div', { 'class': 'n1-card-body' }, [
 					logTabBar,
 					E('div', { 'class': 'n1-inline-row' }, [
 						this.refs.logLines,
 						this.refs.logFilter,
+						this.refs.logClearBtn,
 						E('button', {
 							'type': 'button',
-							'class': 'n1-btn n1-btn-primary has-icon',
+							'class': 'n1-btn is-primary is-sm',
 							'click': function() { self.loadLogs(); }
-						}, [ n1api.icon('search', 14), '筛选并刷新' ]),
-						this.refs.logClearBtn
+						}, [ n1api.icon('search', 13), E('span', {}, '筛选') ])
 					]),
 					this.refs.logPre
-				]),
+				])
+			])
+		]);
 
-				E('section', { 'class': 'n1-section', 'aria-label': '一键脱敏配置快照' }, [
-					E('div', { 'class': 'n1-section-header' }, [
-						E('div', {}, [
-							E('h3', {}, [ n1api.icon('download', 16), '脱敏配置快照' ]),
-							E('p', { 'class': 'n1-section-desc' }, '一键打包持久化配置供迁移或归档，严格排除所有二进制程序与密钥文件。')
+		// ===== Sub-tab 2: 全链路体检 (#doctor) =====
+		this.doctorPanel = n1api.createDoctorPanel({
+			cacheKey: 'doctor_last',
+			onResult: function(rep) {
+				if (self.subTabs && rep && rep.summary) {
+					var ov = rep.summary.overall;
+					self.subTabs.setBadge('doctor',
+						ov === 'ok' ? (rep.summary.ok + '/8') : ((rep.summary.fail || rep.summary.warn) + ' 告警'),
+						ov === 'ok' ? 'ok' : (ov === 'warn' ? 'warn' : 'bad'));
+				}
+			}
+		});
+		var doctorPanelWrap = E('div', {}, [ this.doctorPanel.el ]);
+
+		// ===== Sub-tab 3: 守护与定时任务 (#schedule) =====
+		this.refs.wdEnabled = E('input', { 'type': 'checkbox' });
+		this.refs.wdInterval = E('input', { 'id': ids.wdInt, 'type': 'number', 'class': 'n1-input is-mono', 'min': '1', 'max': '60' });
+		this.refs.wdFail = E('input', { 'id': ids.wdFail, 'type': 'number', 'class': 'n1-input is-mono', 'min': '1', 'max': '10' });
+		this.refs.wdCoolWin = E('input', { 'id': ids.wdCwin, 'type': 'number', 'class': 'n1-input is-mono', 'min': '60', 'max': '86400' });
+		this.refs.wdCoolMax = E('input', { 'id': ids.wdCmax, 'type': 'number', 'class': 'n1-input is-mono', 'min': '1', 'max': '20' });
+		this.refs.wdDnsDom = E('input', { 'id': ids.wdDom, 'type': 'text', 'class': 'n1-input is-mono', 'placeholder': 'www.baidu.com' });
+		this.refs.wdLast = E('div', { 'class': 'n1-subcard n1-mono n1-muted' }, '最近巡检：检测中…');
+		this.refs.dryOut = E('pre', { 'class': 'n1-log-console', 'aria-live': 'polite', 'style': 'display:none;max-height:14rem' }, '');
+
+		var svcChecks = E('div', { 'class': 'n1-inline-row' }, WD_SERVICES.map(function(s) {
+			var chk = E('input', { 'type': 'checkbox' });
+			chk.addEventListener('change', function() { self.markScheduleDirty(); });
+			self.refs.wdSvcs[s.id] = chk;
+			return E('label', { 'class': 'n1-check-label' }, [ chk, E('span', {}, s.label) ]);
+		}));
+
+		this.refs.crRulesEn = E('input', { 'type': 'checkbox' });
+		this.refs.crRulesDow = makeDowSelect('规则与订阅更新周期');
+		this.refs.crRulesHr = E('input', { 'type': 'text', 'inputmode': 'numeric', 'maxlength': '2', 'class': 'n1-input is-mono is-sm', 'aria-label': '规则更新小时（00-23）' });
+		this.refs.crRulesMin = E('input', { 'type': 'text', 'inputmode': 'numeric', 'maxlength': '2', 'class': 'n1-input is-mono is-sm', 'aria-label': '规则更新分钟（00-59）' });
+
+		this.refs.crMagpieEn = E('input', { 'type': 'checkbox' });
+		this.refs.crMagpieDow = makeDowSelect('Magpie 自动更新周期');
+		this.refs.crMagpieHr = E('input', { 'type': 'text', 'inputmode': 'numeric', 'maxlength': '2', 'class': 'n1-input is-mono is-sm', 'aria-label': 'Magpie 更新小时（00-23）' });
+		this.refs.crMagpieMin = E('input', { 'type': 'text', 'inputmode': 'numeric', 'maxlength': '2', 'class': 'n1-input is-mono is-sm', 'aria-label': 'Magpie 更新分钟（00-59）' });
+
+		// Format 2-digit zero-padding on blur
+		[ this.refs.crRulesHr, this.refs.crRulesMin, this.refs.crMagpieHr, this.refs.crMagpieMin ].forEach(function(inp) {
+			inp.addEventListener('blur', function() {
+				var v = parseIntStrict(inp.value);
+				if (!isNaN(v)) inp.value = pad2(v);
+			});
+		});
+
+		// Mark dirty on any schedule input change
+		[
+			this.refs.wdEnabled, this.refs.wdInterval, this.refs.wdFail,
+			this.refs.wdCoolWin, this.refs.wdCoolMax, this.refs.wdDnsDom,
+			this.refs.crRulesEn, this.refs.crRulesDow, this.refs.crRulesHr, this.refs.crRulesMin,
+			this.refs.crMagpieEn, this.refs.crMagpieDow, this.refs.crMagpieHr, this.refs.crMagpieMin
+		].forEach(function(el) {
+			el.addEventListener('input', function() { self.markScheduleDirty(); });
+			el.addEventListener('change', function() { self.markScheduleDirty(); });
+		});
+
+		this.refs.cronRunNoticeText = E('span', {}, '');
+		this.refs.cronRunJumpBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-btn is-sm',
+			'click': function(ev) {
+				var targetKind = ev.currentTarget.getAttribute('data-log-kind') || 'update-rules';
+				self.logKind = targetKind;
+				if (self.subTabs) self.subTabs.activate('logs');
+				self.loadLogs();
+			}
+		}, [ n1api.icon('terminal', 13), E('span', {}, '前往查看实时日志') ]);
+		this.refs.cronRunNotice = E('div', { 'class': 'n1-alert info', 'style': 'display:none;align-items:center;justify-content:space-between' }, [
+			E('div', { 'class': 'n1-inline-row' }, [ n1api.icon('info', 15), this.refs.cronRunNoticeText ]),
+			this.refs.cronRunJumpBtn
+		]);
+
+		var wdFormGrid = E('div', { 'class': 'n1-form-grid-2' }, [
+			n1api.formRow({
+				label: '守护总开关',
+				control: E('label', { 'class': 'n1-check-label' }, [ this.refs.wdEnabled, E('span', {}, '启用周期探活与故障自愈') ])
+			}),
+			n1api.formRow({ label: '探活间隔（分钟）', forId: ids.wdInt, control: this.refs.wdInterval, hint: '支持 1–60 分钟，写入独立 Watchdog Cron 条目。' }),
+			n1api.formRow({ label: '连续失败阈值（次）', forId: ids.wdFail, control: this.refs.wdFail, hint: '范围 1–10 次，连续失败达到阈值后触发拉起。' }),
+			n1api.formRow({ label: '冷却窗口（秒）', forId: ids.wdCwin, control: this.refs.wdCoolWin, hint: '范围 60–86400 秒，防止故障服务无限循环重启。' }),
+			n1api.formRow({ label: '窗口内最大重启数', forId: ids.wdCmax, control: this.refs.wdCoolMax, hint: '范围 1–20 次。' }),
+			n1api.formRow({ label: 'DNS 探活测试域名', forId: ids.wdDom, control: this.refs.wdDnsDom, hint: '通过本地 127.0.0.1:53 解析验证 DNS 存活。' })
+		]);
+
+		var schedulePanel = E('div', {}, [
+			E('section', { 'class': 'n1-card', 'aria-label': 'Watchdog 守护自愈策略' }, [
+				E('div', { 'class': 'n1-card-head' }, [
+					E('h3', { 'class': 'n1-card-title' }, [ n1api.icon('shield', 16), E('span', {}, 'Watchdog 守护自愈') ]),
+					E('button', {
+						'type': 'button',
+						'class': 'n1-btn is-sm',
+						'click': function(ev) { self.handleWatchdogDry(ev); }
+					}, [ n1api.icon('bolt', 13), E('span', {}, '--dry-run 演练') ])
+				]),
+				E('div', { 'class': 'n1-card-body' }, [
+					E('p', { 'class': 'n1-card-desc' }, '周期探测核心服务与本地 53 解析，达到失败阈值时在冷却窗口内自动拉起。'),
+					this.refs.wdLast,
+					wdFormGrid,
+					n1api.formRow({ label: '受守护服务列表', control: svcChecks }),
+					this.refs.dryOut
+				])
+			]),
+
+			E('section', { 'class': 'n1-card', 'aria-label': '定时更新任务调度' }, [
+				E('div', { 'class': 'n1-card-head' }, [
+					E('h3', { 'class': 'n1-card-title' }, [ n1api.icon('clock', 16), E('span', {}, '定时更新任务（/etc/crontabs/root）') ]),
+					E('span', { 'class': 'n1-badge' }, '2 项周期更新（不含 Watchdog 心跳）')
+				]),
+				E('div', { 'class': 'n1-card-body' }, [
+					E('p', { 'class': 'n1-card-desc' }, '可视化设置每周或每日定时更新计划，点击「立即运行」可在后台触发一次并直达对应实时日志。'),
+					this.refs.cronRunNotice,
+					E('div', { 'class': 'n1-grid-2' }, [
+						E('div', { 'class': 'n1-subcard' }, [
+							E('div', { 'class': 'n1-subcard-head' }, [
+								E('label', { 'class': 'n1-check-label' }, [
+									this.refs.crRulesEn,
+									E('strong', {}, '规则与订阅自动更新')
+								]),
+								E('button', {
+									'type': 'button',
+									'class': 'n1-btn is-sm',
+									'click': function(ev) { self.handleRunCron('rules', ev); }
+								}, [ n1api.icon('bolt', 13), E('span', {}, '立即运行') ])
+							]),
+							E('div', { 'class': 'n1-cron-fields' }, [
+								this.refs.crRulesDow,
+								E('span', { 'class': 'n1-muted' }, '时'), this.refs.crRulesHr,
+								E('span', { 'class': 'n1-muted' }, '分'), this.refs.crRulesMin
+							])
+						]),
+						E('div', { 'class': 'n1-subcard' }, [
+							E('div', { 'class': 'n1-subcard-head' }, [
+								E('label', { 'class': 'n1-check-label' }, [
+									this.refs.crMagpieEn,
+									E('strong', {}, 'Magpie 自动更新')
+								]),
+								E('button', {
+									'type': 'button',
+									'class': 'n1-btn is-sm',
+									'click': function(ev) { self.handleRunCron('magpie', ev); }
+								}, [ n1api.icon('bolt', 13), E('span', {}, '立即运行') ])
+							]),
+							E('div', { 'class': 'n1-cron-fields' }, [
+								this.refs.crMagpieDow,
+								E('span', { 'class': 'n1-muted' }, '时'), this.refs.crMagpieHr,
+								E('span', { 'class': 'n1-muted' }, '分'), this.refs.crMagpieMin
+							])
+						])
+					])
+				])
+			])
+		]);
+
+		this.scheduleValidator = n1api.createFieldValidator([
+			{
+				el: this.refs.wdInterval,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 1 || n > 60) ? '探活间隔须为 1–60 的整数' : null;
+				}
+			},
+			{
+				el: this.refs.wdFail,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 1 || n > 10) ? '失败阈值须为 1–10 的整数' : null;
+				}
+			},
+			{
+				el: this.refs.wdCoolWin,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 60 || n > 86400) ? '冷却窗口须为 60–86400 的整数' : null;
+				}
+			},
+			{
+				el: this.refs.wdCoolMax,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 1 || n > 20) ? '最大重启数须为 1–20 的整数' : null;
+				}
+			},
+			{
+				el: this.refs.wdDnsDom,
+				validate: function(v) {
+					if (!v || !/^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$/.test(v))
+						return '请输入合法域名（如 www.baidu.com）';
+					return null;
+				}
+			},
+			{
+				el: this.refs.crRulesHr,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 0 || n > 23) ? '小时须为 00–23' : null;
+				}
+			},
+			{
+				el: this.refs.crRulesMin,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 0 || n > 59) ? '分钟须为 00–59' : null;
+				}
+			},
+			{
+				el: this.refs.crMagpieHr,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 0 || n > 23) ? '小时须为 00–23' : null;
+				}
+			},
+			{
+				el: this.refs.crMagpieMin,
+				validate: function(v) {
+					var n = parseIntStrict(v);
+					return (isNaN(n) || n < 0 || n > 59) ? '分钟须为 00–59' : null;
+				}
+			}
+		]);
+
+		// Floating Action Dock (visible only on #schedule sub-tab)
+		this.actionDock = n1api.createActionDock({
+			dirtyText: '配置已同步',
+			visible: false,
+			ariaLabel: '守护与定时任务保存栏',
+			actions: [
+				{
+					id: 'reset',
+					label: '复位修改',
+					variant: 'default',
+					icon: 'restart',
+					onClick: function() {
+						if (self.data && self.data.ok) {
+							self.populate();
+							n1api.toast('已还原为当前已保存的配置', 'info');
+						}
+					}
+				},
+				{
+					id: 'save',
+					label: '保存并应用',
+					variant: 'primary',
+					icon: 'save',
+					onClick: function() { self.handleSaveScheduleAll(); }
+				}
+			]
+		});
+		schedulePanel.appendChild(this.actionDock.el);
+
+		// ===== Sub-tab 4: 脱敏配置快照 (#snapshot) =====
+		this.refs.snapMeta = E('div', { 'class': 'n1-subcard n1-mono n1-muted' }, '检测中…');
+		this.refs.snapFiles = E('pre', { 'class': 'n1-log-console', 'style': 'display:none;max-height:14rem' }, '');
+		this.refs.snapDlBtn = E('button', {
+			'type': 'button',
+			'class': 'n1-btn',
+			'disabled': 'disabled',
+			'click': function(ev) { self.handleSnapshotDownload(ev); }
+		}, [ n1api.icon('download', 14), E('span', {}, '下载快照 (.tar.gz)') ]);
+
+		var snapshotPanel = E('div', {}, [
+			E('section', { 'class': 'n1-card', 'aria-label': '脱敏配置快照' }, [
+				E('div', { 'class': 'n1-card-head' }, [
+					E('h3', { 'class': 'n1-card-title' }, [ n1api.icon('download', 16), E('span', {}, '脱敏配置快照归档') ]),
+					E('span', { 'class': 'n1-badge ok' }, '全量脱敏 · 零二进制')
+				]),
+				E('div', { 'class': 'n1-card-body' }, [
+					E('p', { 'class': 'n1-card-desc' }, '一键打包 N1 旁路由关键配置文件供迁移或故障排查。所有文件均经后端 redact_stream 过滤后打包。'),
+					this.refs.snapMeta,
+					E('div', { 'class': 'n1-grid-2' }, [
+						E('div', { 'class': 'n1-subcard' }, [
+							E('span', { 'class': 'n1-subcard-title' }, '包含文件（已脱敏）'),
+							E('span', { 'class': 'n1-muted' }, 'mosdns/config.yaml 与自定义名单、tproxy.conf、setup-tproxy.sh、watchdog.conf、crontabs/root、脱敏 header.yaml 与 cloudflared/config.yml。')
+						]),
+						E('div', { 'class': 'n1-subcard' }, [
+							E('span', { 'class': 'n1-subcard-title' }, '严格排除 / 抹除项'),
+							E('span', { 'class': 'n1-muted' }, '全部大二进制程序、.api-secret / .sub-url / .web-key / .gateway-key / .tunnel-token、credentials/*.json、Tunnel UUID、mgk_* 密钥与 URL query Token。')
 						])
 					]),
-					this.refs.snapMeta,
 					E('div', { 'class': 'n1-actions' }, [
 						E('button', {
 							'type': 'button',
-							'class': 'n1-btn n1-btn-primary has-icon',
+							'class': 'n1-btn is-primary',
 							'click': function(ev) { self.handleSnapshot(ev); }
-						}, [ n1api.icon('save', 14), '生成配置快照' ]),
+						}, [ n1api.icon('save', 14), E('span', {}, '生成脱敏快照') ]),
 						this.refs.snapDlBtn
 					]),
 					this.refs.snapFiles
@@ -684,15 +941,60 @@ return view.extend({
 			])
 		]);
 
-		if (this.data && this.data.ok) {
+		// ===== 3. Outlined Capsule Sub-tabs (#logs / #doctor / #schedule / #snapshot) =====
+		var node = E('div', { 'class': 'cbi-map n1-shell' });
+		this.subTabs = n1api.createSubTabs([
+			{ id: 'logs',     label: '实时日志',     badge: String(LOG_SOURCES.length), badgeLevel: 'info', panel: logsPanel },
+			{ id: 'doctor',   label: '全链路体检',   panel: doctorPanelWrap },
+			{ id: 'schedule', label: '守护与定时任务', panel: schedulePanel },
+			{ id: 'snapshot', label: '脱敏配置快照', panel: snapshotPanel }
+		], {
+			initial: 'logs',
+			hashSync: true,
+			ariaLabel: '运维与日志功能切换',
+			onChange: function(tabId) {
+				var onSched = (tabId === 'schedule');
+				if (self.actionDock) self.actionDock.setVisible(onSched);
+				if (onSched) node.classList.add('has-action-dock');
+				else node.classList.remove('has-action-dock');
+				if (tabId === 'logs' && self.refs.logPre) {
+					window.requestAnimationFrame(function() {
+						self.refs.logPre.scrollTop = self.refs.logPre.scrollHeight;
+					});
+				}
+			}
+		});
+
+		// Hydrate Doctor badge if cached from Overview
+		var cachedDoc = n1api.cacheGet('doctor_last', 600000);
+		if (cachedDoc && cachedDoc.summary) {
+			var ov = cachedDoc.summary.overall;
+			this.subTabs.setBadge('doctor',
+				ov === 'ok' ? (cachedDoc.summary.ok + '/8') : ((cachedDoc.summary.fail || cachedDoc.summary.warn) + ' 告警'),
+				ov === 'ok' ? 'ok' : (ov === 'warn' ? 'warn' : 'bad'));
+		}
+
+		node.appendChild(this.shellHeader.el);
+		node.appendChild(E('div', { 'class': 'n1-container' }, [
+			actionBar,
+			kpiGrid,
+			this.subTabs.el,
+			logsPanel,
+			doctorPanelWrap,
+			schedulePanel,
+			snapshotPanel
+		]));
+		this.rootEl = node;
+
+		// Instant session-cache echo + live refresh
+		var cachedInfo = n1api.cacheGet('ops_info', 30000);
+		if (cachedInfo && cachedInfo.ok) {
+			this.data = cachedInfo;
 			this.populate();
 		}
-		else {
-			this.refs.svcStateBadge.className = 'n1-ov-badge info';
-			this.refs.svcStateBadge.textContent = '载入状态中…';
-			this.reloadInfo(true);
-			this.loadLogs();
-		}
+		this.reloadInfo(true);
+		this.loadLogs();
+
 		return node;
 	},
 
