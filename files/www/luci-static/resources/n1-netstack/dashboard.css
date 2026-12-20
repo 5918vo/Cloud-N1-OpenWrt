@@ -414,9 +414,22 @@ body:has(.n1-shell) #indicators [data-indicator="poll-status"] {
  * 4. Shared Topbar & Centered Container (Exact 1320px Edge Alignment)
  * ========================================================================== */
 .n1-topbar {
+	position: static;
+	top: auto;
+	z-index: auto;
+	display: block;
 	width: 100%;
+	margin: 0;
+	padding: 0;
+	box-shadow: none;
 	background: var(--n1-surface);
 	border-bottom: 1px solid var(--n1-border);
+}
+
+.n1-shell [hidden],
+.n1-modal-backdrop [hidden],
+.n1-drawer-backdrop [hidden] {
+	display: none !important;
 }
 
 .n1-topbar-inner,
@@ -1656,11 +1669,12 @@ button.n1-meta-pill {
 	min-width: 0;
 }
 
-.n1-card-desc {
+.n1-card-desc,
+.n1-card-subtitle {
 	font-size: 13px;
 	color: var(--n1-text-muted);
 	line-height: 1.55;
-	max-width: 72ch;
+	max-width: none;
 }
 
 .n1-subcard {
@@ -2229,13 +2243,27 @@ button.n1-meta-pill {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	flex: 1 1 240px;
+	flex: 1 1 220px;
 	max-width: 440px;
 	min-width: 0;
 }
 
 .n1-dev-search .n1-input {
 	min-height: 36px;
+}
+
+@media (min-width: 1100px) {
+	.n1-dev-toolbar {
+		flex-wrap: nowrap;
+	}
+	.n1-dev-toolbar > .n1-inline-row {
+		flex-wrap: nowrap;
+		flex-shrink: 0;
+	}
+	.n1-dev-toolbar > .n1-inline-row > .n1-dev-search {
+		flex: 0 1 240px;
+		width: 240px;
+	}
 }
 
 .n1-dev-name-cell {
@@ -2600,7 +2628,7 @@ button.n1-meta-pill {
 
 .n1-doctor-item-head {
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
@@ -2610,9 +2638,16 @@ button.n1-meta-pill {
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
+	flex: 1 1 auto;
+	min-width: 0;
 	font-size: 13px;
 	font-weight: 600;
 	color: var(--n1-text);
+}
+
+.n1-doctor-item-head > .n1-mono {
+	flex: 0 0 auto;
+	white-space: nowrap;
 }
 
 .n1-doctor-item-detail {
@@ -2890,11 +2925,12 @@ button.n1-meta-pill {
 	flex-shrink: 0;
 }
 
-/* Toast Live Region */
+/* Toast Live Region (Top-Right to avoid overlapping bottom ActionDock / MobileDock) */
 .n1-toast-region {
 	position: fixed;
-	inset-block-end: 20px;
-	inset-inline-end: 20px;
+	top: 68px;
+	right: 20px;
+	bottom: auto;
 	z-index: 10060;
 	display: flex;
 	flex-direction: column;
@@ -2902,6 +2938,16 @@ button.n1-meta-pill {
 	width: min(400px, calc(100% - 28px));
 	pointer-events: none;
 	font-family: var(--n1-font-sans);
+}
+
+@media (max-width: 640px) {
+	.n1-toast-region {
+		top: 60px;
+		left: 12px;
+		right: 12px;
+		bottom: auto;
+		width: auto;
+	}
 }
 
 .n1-toast {
@@ -2919,7 +2965,7 @@ button.n1-meta-pill {
 	font-size: 13px;
 	line-height: 1.45;
 	opacity: 0;
-	transform: translateY(8px);
+	transform: translateY(-8px);
 	transition: opacity var(--n1-dur-base) var(--n1-ease), transform var(--n1-dur-base) var(--n1-ease);
 }
 

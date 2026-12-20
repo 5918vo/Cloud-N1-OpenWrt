@@ -511,6 +511,14 @@ return view.extend({
 				doSubmit();
 			}
 		}, [
+			E('input', {
+				'type': 'text',
+				'name': 'username',
+				'autocomplete': 'username',
+				'tabindex': '-1',
+				'aria-hidden': 'true',
+				'hidden': ''
+			}),
 			E('div', { 'class': 'n1-alert warn', 'style': 'margin-bottom:0' }, [
 				api.icon('alert', 16),
 				E('span', {}, '更换 Web Key 后会平滑重启 Magpie，所有已有浏览器控制台登录链接与会话将立即失效。')

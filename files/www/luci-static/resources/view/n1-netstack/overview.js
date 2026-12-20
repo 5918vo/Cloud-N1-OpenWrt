@@ -414,6 +414,7 @@ return view.extend({
 	chartMode: 'bw',
 	chartGradId: null,
 	warmupTimer: null,
+	mountedOnce: false,
 	proxy204State: null, // null | { status: 'ok'|'warn'|'bad', label: string }
 
 	load: function() {
@@ -436,7 +437,7 @@ return view.extend({
 		var self = this;
 		var seq = this.wolGuard ? this.wolGuard.next() : 0;
 		return n1api.call('wol-list').then(function(w) {
-			if (!self.guard || !self.guard.isMounted(self.rootEl)) return w;
+			if (self.mountedOnce && (!self.guard || !self.guard.isMounted(self.rootEl))) return w;
 			if (self.wolGuard && !self.wolGuard.isCurrent(seq)) return w;
 			self.wolData = w;
 			if (w && w.ok) n1api.cacheSet('wol_list', w);
@@ -461,12 +462,15 @@ return view.extend({
 			this.refs.refreshPillBtn.setAttribute('aria-label', '自动刷新频率：' + fmtRefreshLabel(sec) + '（点击切换）');
 		if (sec > 0) {
 			this.pollFn = function() {
-				if (!self.guard || !self.guard.isMounted(self.rootEl)) {
+				var mounted = !!(self.guard && self.guard.isMounted(self.rootEl));
+				if (mounted) {
+					self.mountedOnce = true;
+					return self.refresh(false);
+				}
+				if (self.mountedOnce) {
 					self.cleanupTimers();
 					if (self.shellHeader) self.shellHeader.destroy();
-					return;
 				}
-				return self.refresh(false);
 			};
 			poll.add(this.pollFn, sec);
 		}
@@ -484,7 +488,8 @@ return view.extend({
 		var seq = this.guard ? this.guard.next() : 0;
 		if (includeWol) this.reloadWol();
 		return n1api.call('overview').then(function(data) {
-			if (!self.guard || !self.guard.isMounted(self.rootEl)) return data;
+			if (self.guard && self.guard.isMounted(self.rootEl)) self.mountedOnce = true;
+			if (self.mountedOnce && (!self.guard || !self.guard.isMounted(self.rootEl))) return data;
 			if (self.guard && !self.guard.isCurrent(seq)) return data;
 			self.data = data;
 			if (data && data.ok) n1api.cacheSet('overview', data);
@@ -1333,6 +1338,7 @@ return view.extend({
 		this.trendHistory = [];
 		this.chartMode = 'bw';
 		this.chartGradId = n1api.uid('ovgrad');
+		this.mountedOnce = false;
 		this.proxy204State = null;
 
 		this.doctorPanel = n1api.createDoctorPanel({
@@ -1732,13 +1738,19 @@ return view.extend({
 		}
 
 		this.refresh(true);
-		this.setupPoll(this.refreshSec);
+		window.requestAnimationFrame(function() {
+			if (self.guard && self.guard.isMounted(self.rootEl))
+				self.mountedOnce = true;
+			self.setupPoll(self.refreshSec);
+		});
 
 		// Warm up first delta sample after ~2.5s so real chart plots quickly
 		this.warmupTimer = window.setTimeout(function() {
 			self.warmupTimer = null;
-			if (!self.trendHistory.length && self.guard && self.guard.isMounted(self.rootEl))
+			if (!self.trendHistory.length && self.guard && self.guard.isMounted(self.rootEl)) {
+				self.mountedOnce = true;
 				self.refresh(false);
+			}
 		}, 2500);
 
 		return node;

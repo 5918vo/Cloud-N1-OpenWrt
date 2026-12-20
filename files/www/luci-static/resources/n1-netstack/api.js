@@ -16,7 +16,7 @@
  */
 
 var CTL = '/usr/libexec/n1-netstack-ctl';
-var CSS_VER = '20261216v4';
+var CSS_VER = '20261220v4b';
 var CSS_LINK_ID = 'n1-netstack-css';
 var THEME_STORAGE_KEY = 'n1_theme';
 var CACHE_PREFIX = 'n1_cache_';
@@ -579,7 +579,7 @@ return baseclass.extend({
 		}
 		rightNodes.push(themeBtn);
 
-		var topBar = E('header', { 'class': 'n1-topbar' }, [
+		var topBar = E('div', { 'class': 'n1-topbar', 'role': 'banner' }, [
 			E('div', { 'class': 'n1-topbar-inner' }, [
 				E('div', { 'class': 'n1-brand' }, [
 					E('span', { 'class': 'n1-brand-icon', 'aria-hidden': 'true' }, [ createSvgIcon('router', 18) ]),
@@ -1507,6 +1507,14 @@ return baseclass.extend({
 			'autocomplete': 'off',
 			'submit': function(ev) { ev.preventDefault(); }
 		}, [
+			E('input', {
+				'type': 'text',
+				'name': 'username',
+				'autocomplete': 'username',
+				'tabindex': '-1',
+				'aria-hidden': 'true',
+				'hidden': ''
+			}),
 			E('div', { 'class': 'n1-secret-status' }, [
 				E('span', { 'class': 'n1-muted' }, (opts.label || '凭据状态') + '：'),
 				badge,
