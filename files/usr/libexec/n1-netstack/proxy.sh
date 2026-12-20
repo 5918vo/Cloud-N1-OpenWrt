@@ -279,13 +279,14 @@ cmd_proxy_info() {
 		fi
 
 		if [ -s "$_px_work/proxies.json" ]; then
-			# 修复 P1 #10：按主组优先级排序（节点选择/Proxy -> 自动选择/Auto -> 其余 -> GLOBAL 置尾）
+			# 修复 P1 #10：按主组优先级排序（零 Oniguruma test() 依赖，兼容 OpenWrt 精简 jq）
 			_groups="$(jq -c '
 				def group_rank:
-					if (.name | test("^(节点选择|默认代理|手动选择|手动切换|Proxy|Select|Main)$"; "i")) then 0
-					elif (.name | test("(节点选择|手动选择|手动切换|Proxy)"; "i")) and (.name != "GLOBAL") then 1
-					elif (.name | test("^(自动选择|延迟最低|故障转移|Auto|Fallback|UrlTest)$"; "i")) then 2
-					elif (.name | test("(自动选择|Auto)"; "i")) then 3
+					(.name | ascii_downcase) as $ln |
+					if (.name == "节点选择" or .name == "默认代理" or .name == "手动选择" or .name == "手动切换" or $ln == "proxy" or $ln == "select" or $ln == "main") then 0
+					elif (.name != "GLOBAL") and ((.name | contains("节点选择")) or (.name | contains("手动选择")) or (.name | contains("手动切换")) or ($ln | contains("proxy"))) then 1
+					elif (.name == "自动选择" or .name == "延迟最低" or .name == "故障转移" or $ln == "auto" or $ln == "fallback" or $ln == "urltest") then 2
+					elif (.name | contains("自动选择")) or ($ln | contains("auto")) then 3
 					elif .name == "GLOBAL" then 9
 					else 5 end;
 				if (type == "object") and (.proxies | type == "object") then
