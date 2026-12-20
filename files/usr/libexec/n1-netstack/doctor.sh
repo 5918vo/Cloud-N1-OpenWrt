@@ -1,17 +1,6 @@
 #!/bin/sh
-# doctor.sh — 一键全链路体检（Home Net Doctor 面板化，8 项非破坏性只读探测）
-# POSIX /bin/sh 兼容 OpenWrt 25.12；绝不打印任何密钥、Token 或真实设备 MAC
-
-doctor_extract_ips() {
-	awk '
-		/^Name:/ { in_ans=1; next }
-		in_ans && /^Address([[:space:]]+[0-9]+)?:/ {
-			sub(/^Address([[:space:]]+[0-9]+)?:[[:space:]]*/, "")
-			sub(/[[:space:]].*/, "")
-			if ($0 != "") print
-		}
-	'
-}
+# doctor.sh — 一键全链路体检（Home Net Doctor 面板化，8 项并行只读探测）
+# POSIX /bin/sh 兼容 OpenWrt 25.12；零明文密钥、零个人域名或 MAC 硬编码
 
 doctor_item_json() {
 	_id="$1"
@@ -20,13 +9,14 @@ doctor_item_json() {
 	_lat="$4"
 	_detail="$5"
 	_hint="$6"
+	case "$_lat" in ''|*[!0-9]*) _lat=0 ;; esac
 	_detail="$(printf '%s' "$_detail" | redact_stream)"
 	_hint="$(printf '%s' "$_hint" | redact_stream)"
 	jq -cn \
 		--arg id "$_id" \
 		--arg title "$_title" \
 		--arg status "$_status" \
-		--argjson latency_ms "${_lat:-0}" \
+		--argjson latency_ms "$_lat" \
 		--arg detail "$_detail" \
 		--arg hint "$_hint" \
 		'{id:$id, title:$title, status:$status, latency_ms:$latency_ms, detail:$detail, hint:$hint}'
@@ -40,13 +30,45 @@ doctor_elapsed_ms() {
 	printf '%d' "$_diff"
 }
 
+# 从本地 cloudflared/config.yml 动态发现 API 公网域名（优先匹配指向 Magpie 网关端口或含 api 的条目）
+doctor_discover_cf_api_host() {
+	_gw_port="${1:-3425}"
+	[ -r "$CF_CONF" ] || return 0
+	awk -v gp="$_gw_port" '
+		/^[[:space:]]*-[[:space:]]*hostname:/ {
+			h = $0
+			sub(/.*hostname:[[:space:]]*/, "", h)
+			sub(/[[:space:]]*#.*/, "", h)
+			gsub(/["'\''\r\t ]/, "", h)
+			if (h ~ /^\*/) h = ""
+			cur_h = h
+			next
+		}
+		/^[[:space:]]*service:/ && cur_h != "" {
+			s = $0
+			sub(/.*service:[[:space:]]*/, "", s)
+			sub(/[[:space:]]*#.*/, "", s)
+			gsub(/["'\''\r\t ]/, "", s)
+			if (index(s, ":" gp) > 0 && best_port == "") best_port = cur_h
+			if (cur_h ~ /api/ && best_api == "") best_api = cur_h
+			if (first_h == "") first_h = cur_h
+			cur_h = ""
+		}
+		END {
+			if (best_port != "") print best_port
+			else if (best_api != "") print best_api
+			else if (first_h != "") print first_h
+		}
+	' "$CF_CONF" 2>/dev/null
+}
+
 # 1. dns_cn: 127.0.0.1:53 解析 www.baidu.com
 doctor_check_dns_cn() {
 	_t0="$(now_ms)"
-	_out="$(run_tmo 3 nslookup -type=A www.baidu.com 127.0.0.1 2>&1)"
+	_out="$(run_tmo 3 nslookup -type=A www.baidu.com 127.0.0.1 </dev/null 2>&1)"
 	_rc=$?
 	_ms="$(doctor_elapsed_ms "$_t0")"
-	_ips="$(printf '%s\n' "$_out" | doctor_extract_ips | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 3 | tr '\n' ',' | sed 's/,$//')"
+	_ips="$(printf '%s\n' "$_out" | parse_nslookup_ips ipv4 | head -n 3 | tr '\n' ',' | sed 's/,$//')"
 
 	if [ "$_rc" -eq 0 ] && [ -n "$_ips" ]; then
 		if [ "$_ms" -gt 300 ]; then
@@ -67,14 +89,14 @@ doctor_check_dns_cn() {
 # 2. dns_gfw: 127.0.0.1:53 解析 www.google.com（A 正常 + AAAA 空 NOERROR）
 doctor_check_dns_gfw() {
 	_t0="$(now_ms)"
-	_out_a="$(run_tmo 3 nslookup -type=A www.google.com 127.0.0.1 2>&1)"
+	_out_a="$(run_tmo 3 nslookup -type=A www.google.com 127.0.0.1 </dev/null 2>&1)"
 	_rc_a=$?
-	_out_aaaa="$(run_tmo 3 nslookup -type=AAAA www.google.com 127.0.0.1 2>&1)"
+	_out_aaaa="$(run_tmo 3 nslookup -type=AAAA www.google.com 127.0.0.1 </dev/null 2>&1)"
 	_rc_aaaa=$?
 	_ms="$(doctor_elapsed_ms "$_t0")"
 
-	_a_ips="$(printf '%s\n' "$_out_a" | doctor_extract_ips | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 2 | tr '\n' ',' | sed 's/,$//')"
-	_v6_ips="$(printf '%s\n' "$_out_aaaa" | doctor_extract_ips | grep ':' | head -n 2 | tr '\n' ',' | sed 's/,$//')"
+	_a_ips="$(printf '%s\n' "$_out_a" | parse_nslookup_ips ipv4 | head -n 2 | tr '\n' ',' | sed 's/,$//')"
+	_v6_ips="$(printf '%s\n' "$_out_aaaa" | parse_nslookup_ips ipv6 | head -n 2 | tr '\n' ',' | sed 's/,$//')"
 
 	if [ "$_rc_a" -ne 0 ] || [ -z "$_a_ips" ]; then
 		doctor_item_json "dns_gfw" "境外 DNS 与 AAAA 屏蔽" "fail" "$_ms" \
@@ -108,13 +130,13 @@ doctor_check_dns_bili() {
 		fi
 	fi
 
-	_out_blk="$(run_tmo 3 nslookup -type=A "$_pcdn_dom" 127.0.0.1 2>&1)"
+	_out_blk="$(run_tmo 3 nslookup -type=A "$_pcdn_dom" 127.0.0.1 </dev/null 2>&1)"
 	_rc_blk=$?
-	_blk_ips="$(printf '%s\n' "$_out_blk" | doctor_extract_ips | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^0\.0\.0\.0$' | head -n 2 | tr '\n' ',' | sed 's/,$//')"
+	_blk_ips="$(printf '%s\n' "$_out_blk" | parse_nslookup_ips ipv4 | grep -v '^0\.0\.0\.0$' | head -n 2 | tr '\n' ',' | sed 's/,$//')"
 
-	_out_v6="$(run_tmo 3 nslookup -type=AAAA bilivideo.com 127.0.0.1 2>&1)"
+	_out_v6="$(run_tmo 3 nslookup -type=AAAA bilivideo.com 127.0.0.1 </dev/null 2>&1)"
 	_rc_v6=$?
-	_v6_ips="$(printf '%s\n' "$_out_v6" | doctor_extract_ips | grep ':' | head -n 2 | tr '\n' ',' | sed 's/,$//')"
+	_v6_ips="$(printf '%s\n' "$_out_v6" | parse_nslookup_ips ipv6 | head -n 2 | tr '\n' ',' | sed 's/,$//')"
 	_ms="$(doctor_elapsed_ms "$_t0")"
 
 	_pcdn_blocked=0
@@ -161,7 +183,7 @@ doctor_check_proxy_7890() {
 	_t0="$(now_ms)"
 	_res="$(run_tmo 5 curl -sS -o /dev/null -w '%{http_code} %{time_total}' \
 		--connect-timeout 3 --max-time 4 -x "http://127.0.0.1:7890" \
-		"https://www.google.com/generate_204" 2>/dev/null || echo "000 0")"
+		"https://www.google.com/generate_204" </dev/null 2>/dev/null || echo "000 0")"
 	_ms="$(doctor_elapsed_ms "$_t0")"
 	_code="$(printf '%s' "$_res" | awk '{print $1}')"
 	_sec="$(printf '%s' "$_res" | awk '{print $2}')"
@@ -188,7 +210,7 @@ doctor_check_proxy_7890() {
 doctor_check_tproxy_nft() {
 	_t0="$(now_ms)"
 	_tmp="$(mktemp /tmp/n1-doc-nft.XXXXXX 2>/dev/null)" || _tmp=""
-	if [ -n "$_tmp" ] && nft list table ip n1_tproxy >"$_tmp" 2>/dev/null; then
+	if [ -n "$_tmp" ] && nft list table ip n1_tproxy </dev/null >"$_tmp" 2>/dev/null; then
 		_lines="$(wc -l <"$_tmp" | tr -d ' ')"
 		_has_tp=0
 		grep -q 'tproxy to' "$_tmp" 2>/dev/null && _has_tp=1
@@ -215,41 +237,57 @@ doctor_check_tproxy_nft() {
 	fi
 }
 
-# 6. cf_tunnel: cloudflared 在线 + 4 条连接 Registered + 公网无 Key 返回 401
+# 6. cf_tunnel: cloudflared 在线 + 4 条连接 Registered + 动态发现公网域名校验鉴权
 doctor_check_cf_tunnel() {
 	_t0="$(now_ms)"
 	_cf_pid="$(pid_of cloudflared)"
 	_cf_ha=0
 	if [ -n "$_cf_pid" ]; then
-		_cf_m="$(run_tmo 2 curl -fsS http://127.0.0.1:20241/metrics 2>/dev/null || true)"
+		_cf_m="$(run_tmo 2 curl -fsS --connect-timeout 1 --max-time 2 http://127.0.0.1:20241/metrics </dev/null 2>/dev/null || true)"
 		if [ -n "$_cf_m" ]; then
 			_cf_ha="$(printf '%s\n' "$_cf_m" | awk '/^cloudflared_tunnel_ha_connections[[:space:]]/ {printf "%d", $2; found=1} END {if (!found) print 0}')"
 		fi
 	fi
 
-	_cf_host="magpie-api.5918vo.cloud"
-	if [ -r "$CF_CONF" ]; then
-		_h="$(awk '/^[[:space:]]*-[[:space:]]*hostname:/ { sub(/.*hostname:[[:space:]]*/, ""); gsub(/["'\''\r ]/, ""); if ($0 ~ /magpie-api/) { print; exit } }' "$CF_CONF" 2>/dev/null)"
-		[ -n "$_h" ] && _cf_host="$_h"
-	fi
-
-	_http_code="$(run_tmo 5 curl -sS -o /dev/null -w '%{http_code}' \
-		--connect-timeout 3 --max-time 4 "https://${_cf_host}/v1/models" 2>/dev/null || echo "000")"
-	_ms="$(doctor_elapsed_ms "$_t0")"
+	_gw_port="$(read_kv_conf "$MAGPIE_DIR/config/env.conf" MG_GW_PORT 3425)"
+	valid_port "$_gw_port" || _gw_port=3425
+	_cf_host="$(doctor_discover_cf_api_host "$_gw_port")"
 
 	if [ -z "$_cf_pid" ]; then
+		_ms="$(doctor_elapsed_ms "$_t0")"
 		doctor_item_json "cf_tunnel" "Cloudflare Tunnel 与公网鉴权" "fail" "$_ms" \
-			"cloudflared 进程未运行（公网探测 HTTP ${_http_code}）" \
+			"cloudflared 进程未运行" \
 			"请前往 Tab 1 或 Tab 5 启动 cloudflared 服务"
 		return
 	fi
+
+	if [ -z "$_cf_host" ]; then
+		_ms="$(doctor_elapsed_ms "$_t0")"
+		if [ "${_cf_ha:-0}" -ge 4 ]; then
+			doctor_item_json "cf_tunnel" "Cloudflare Tunnel 与公网鉴权" "ok" "$_ms" \
+				"在线（${_cf_ha}/4 连接 Registered）· 未在本地 config.yml 发现公网域名，已跳过外网探测" ""
+		elif [ "${_cf_ha:-0}" -gt 0 ]; then
+			doctor_item_json "cf_tunnel" "Cloudflare Tunnel 与公网鉴权" "warn" "$_ms" \
+				"隧道降级（${_cf_ha}/4 连接 Registered）· 本地未配置 Ingress 域名" \
+				"连接数未满 4 条，可观察 cloudflared 日志确认链路抖动情况"
+		else
+			doctor_item_json "cf_tunnel" "Cloudflare Tunnel 与公网鉴权" "warn" "$_ms" \
+				"进程在线但 HA 连接 0/4（可能未开启 127.0.0.1:20241 metrics）" \
+				"请在 Tab 5 核查隧道状态与 cloudflared 日志"
+		fi
+		return
+	fi
+
+	_http_code="$(run_tmo 5 curl -sS -o /dev/null -w '%{http_code}' \
+		--connect-timeout 3 --max-time 4 "https://${_cf_host}/v1/models" </dev/null 2>/dev/null || echo "000")"
+	_ms="$(doctor_elapsed_ms "$_t0")"
 
 	if [ "${_cf_ha:-0}" -ge 4 ] && [ "$_http_code" = "401" ]; then
 		doctor_item_json "cf_tunnel" "Cloudflare Tunnel 与公网鉴权" "ok" "$_ms" \
 			"在线（${_cf_ha}/4 连接 Registered）· https://${_cf_host}/v1/models 无 Key 返回 401" ""
 	elif [ "$_http_code" = "200" ]; then
 		doctor_item_json "cf_tunnel" "Cloudflare Tunnel 与公网鉴权" "warn" "$_ms" \
-			"隧道在线（${_cf_ha}/4 HA），但公网无 Key 返回 200（请核查鉴权配置！）" \
+			"隧道在线（${_cf_ha}/4 HA），但 https://${_cf_host}/v1/models 无 Key 返回 200（请核查鉴权配置！）" \
 			"请前往 Tab 4 检查 Magpie 网关 Key 鉴权是否开启"
 	elif [ "${_cf_ha:-0}" -gt 0 ] && [ "$_http_code" = "401" ]; then
 		doctor_item_json "cf_tunnel" "Cloudflare Tunnel 与公网鉴权" "warn" "$_ms" \
@@ -262,23 +300,21 @@ doctor_check_cf_tunnel() {
 	fi
 }
 
-# 7. magpie_gw: 本机 127.0.0.1:3425/v1/models 返回 200 与暴露模型数（绝不打印任何 Key）
+# 7. magpie_gw: 本机 127.0.0.1:<gw_port>/v1/models 返回 200 与暴露模型数（绝不打印任何 Key）
 doctor_check_magpie_gw() {
 	_t0="$(now_ms)"
-	_gw_port=3425
-	if [ -r "$MAGPIE_DIR/config/env.conf" ]; then
-		_gp="$(sed -n 's/^MG_GW_PORT=//p' "$MAGPIE_DIR/config/env.conf" | head -n 1 | tr -d "\"'\r\n ")"
-		case "$_gp" in ''|*[!0-9]*) ;; *) _gw_port="$_gp" ;; esac
-	fi
+	_gw_port="$(read_kv_conf "$MAGPIE_DIR/config/env.conf" MG_GW_PORT 3425)"
+	valid_port "$_gw_port" || _gw_port=3425
 
 	_tmp="$(mktemp /tmp/n1-doc-mg.XXXXXX 2>/dev/null)" || _tmp=""
 	_code="000"
 	_cnt=0
 	if [ -n "$_tmp" ]; then
 		_code="$(run_tmo 4 curl -sS --connect-timeout 2 --max-time 3 -o "$_tmp" -w '%{http_code}' \
-			"http://127.0.0.1:${_gw_port}/v1/models" 2>/dev/null || echo "000")"
+			"http://127.0.0.1:${_gw_port}/v1/models" </dev/null 2>/dev/null || echo "000")"
 		if [ "$_code" = "200" ]; then
 			_cnt="$(jq '(.data // []) | length' "$_tmp" 2>/dev/null || echo 0)"
+			case "$_cnt" in ''|*[!0-9]*) _cnt=0 ;; esac
 		fi
 		rm -f "$_tmp"
 	fi
@@ -315,7 +351,7 @@ doctor_check_tailscale() {
 	_ip=""
 	_peers=0
 	if [ -n "$_tmp" ]; then
-		run_tmo 4 tailscale status --json >"$_tmp" 2>/dev/null || true
+		run_tmo 4 tailscale status --json </dev/null >"$_tmp" 2>/dev/null || true
 		if [ -s "$_tmp" ]; then
 			_state="$(jq -r '.BackendState // "unknown"' "$_tmp" 2>/dev/null || echo "unknown")"
 			_online="$(jq -r 'if .Self.Online == true then "true" else "false" end' "$_tmp" 2>/dev/null || echo "false")"
@@ -342,15 +378,31 @@ doctor_check_tailscale() {
 
 cmd_doctor_run() {
 	_all_t0="$(now_ms)"
-	_i1="$(doctor_check_dns_cn)"
-	_i2="$(doctor_check_dns_gfw)"
-	_i3="$(doctor_check_dns_bili)"
-	_i4="$(doctor_check_proxy_7890)"
-	_i5="$(doctor_check_tproxy_nft)"
-	_i6="$(doctor_check_cf_tunnel)"
-	_i7="$(doctor_check_magpie_gw)"
-	_i8="$(doctor_check_tailscale)"
+	_dwork="$(mktemp -d /tmp/n1-docrun.XXXXXX 2>/dev/null)" || _dwork="/tmp/n1-docrun.$$"
+	mkdir -p "$_dwork" 2>/dev/null || true
+	trap 'rm -rf "$_dwork"' EXIT
+
+	# 8 项诊断探测并行执行，总耗时由 ~15-30s 压至 ~2-5s
+	doctor_check_dns_cn     </dev/null >"$_dwork/1.json" 2>/dev/null &
+	doctor_check_dns_gfw    </dev/null >"$_dwork/2.json" 2>/dev/null &
+	doctor_check_dns_bili   </dev/null >"$_dwork/3.json" 2>/dev/null &
+	doctor_check_proxy_7890 </dev/null >"$_dwork/4.json" 2>/dev/null &
+	doctor_check_tproxy_nft </dev/null >"$_dwork/5.json" 2>/dev/null &
+	doctor_check_cf_tunnel  </dev/null >"$_dwork/6.json" 2>/dev/null &
+	doctor_check_magpie_gw  </dev/null >"$_dwork/7.json" 2>/dev/null &
+	doctor_check_tailscale  </dev/null >"$_dwork/8.json" 2>/dev/null &
+	wait
+
 	_dur="$(doctor_elapsed_ms "$_all_t0")"
+
+	_i1="$(safe_json_or "$(cat "$_dwork/1.json" 2>/dev/null || true)" "$(doctor_item_json dns_cn '国内 DNS 解析 (baidu)' fail 0 '探测子进程异常' '请检查系统负载与 mosdns 状态')")"
+	_i2="$(safe_json_or "$(cat "$_dwork/2.json" 2>/dev/null || true)" "$(doctor_item_json dns_gfw '境外 DNS 与 AAAA 屏蔽' fail 0 '探测子进程异常' '请检查 mosdns 状态')")"
+	_i3="$(safe_json_or "$(cat "$_dwork/3.json" 2>/dev/null || true)" "$(doctor_item_json dns_bili 'B 站 PCDN 与 AAAA 屏蔽' fail 0 '探测子进程异常' '请检查 mosdns 状态')")"
+	_i4="$(safe_json_or "$(cat "$_dwork/4.json" 2>/dev/null || true)" "$(doctor_item_json proxy_7890 '代理出口 7890 (204 探测)' fail 0 '探测子进程异常' '请检查 mihomo 状态')")"
+	_i5="$(safe_json_or "$(cat "$_dwork/5.json" 2>/dev/null || true)" "$(doctor_item_json tproxy_nft '透明代理 nftables 规则表' fail 0 '探测子进程异常' '请检查 n1-tproxy 状态')")"
+	_i6="$(safe_json_or "$(cat "$_dwork/6.json" 2>/dev/null || true)" "$(doctor_item_json cf_tunnel 'Cloudflare Tunnel 与公网鉴权' fail 0 '探测子进程异常' '请检查 cloudflared 状态')")"
+	_i7="$(safe_json_or "$(cat "$_dwork/7.json" 2>/dev/null || true)" "$(doctor_item_json magpie_gw '本机 Magpie 模型网关' fail 0 '探测子进程异常' '请检查 magpie 状态')")"
+	_i8="$(safe_json_or "$(cat "$_dwork/8.json" 2>/dev/null || true)" "$(doctor_item_json tailscale 'Tailscale 远程组网' fail 0 '探测子进程异常' '请检查 tailscale 状态')")"
 
 	printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
 		"$_i1" "$_i2" "$_i3" "$_i4" "$_i5" "$_i6" "$_i7" "$_i8" | \

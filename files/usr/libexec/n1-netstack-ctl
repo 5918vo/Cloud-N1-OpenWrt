@@ -11,13 +11,18 @@
 #     /usr/libexec/n1-netstack/magpie.sh 与 tunnel.sh 并在下方白名单挂载 magpie-* / tunnel-*
 
 set -u
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 MOD_DIR=/usr/libexec/n1-netstack
 # shellcheck source=/usr/libexec/n1-netstack/common.sh
 . "$MOD_DIR/common.sh"
 
 cmd="${1:-}"
-[ -n "$cmd" ] && shift || true
+if [ -z "$cmd" ]; then
+	json_err "missing subcommand"
+	exit 2
+fi
+shift
 
 case "$cmd" in
 # ===== Tab 1: 总览与自启（兼容 v1 status / restart / update） =====
