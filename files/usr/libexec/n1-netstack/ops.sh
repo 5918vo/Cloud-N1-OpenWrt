@@ -1,5 +1,5 @@
 #!/bin/sh
-# ops.sh — Tab 6 守护 (Watchdog) / 定时任务 (Cron) / 多源脱敏日志 / 一键配置快照
+# ops.sh — Tab 6 守护 (Watchdog) / 定时任务 (Cron) / 多源脱敏日志 / 一键脱敏配置快照
 
 read_watchdog_conf_json() {
 	_enabled=true
@@ -11,28 +11,40 @@ read_watchdog_conf_json() {
 	_svcs="mosdns,mihomo,n1-tproxy"
 
 	if [ -r "$WATCHDOG_CONF" ]; then
-		# shellcheck disable=SC1090
-		. "$WATCHDOG_CONF" 2>/dev/null || true
-		[ "${WD_ENABLED:-1}" = "0" ] && _enabled=false
-		[ -n "${WD_INTERVAL_MIN:-}" ] && _interval="$WD_INTERVAL_MIN"
-		[ -n "${FAIL_THRESHOLD:-}" ] && _fail="$FAIL_THRESHOLD"
-		[ -n "${COOLDOWN_WINDOW:-}" ] && _cool_win="$COOLDOWN_WINDOW"
-		[ -n "${COOLDOWN_MAX:-}" ] && _cool_max="$COOLDOWN_MAX"
-		[ -n "${WD_DNS_DOMAIN:-}" ] && _dns_dom="$WD_DNS_DOMAIN"
-		[ -n "${WD_SERVICES:-}" ] && _svcs="$WD_SERVICES"
+		_w_en="$(read_kv_conf "$WATCHDOG_CONF" WD_ENABLED 1)"
+		[ "$_w_en" = "0" ] && _enabled=false
+		_v="$(read_kv_conf "$WATCHDOG_CONF" WD_INTERVAL_MIN "")"
+		case "$_v" in ''|*[!0-9]*) ;; *) _interval="$_v" ;; esac
+		_v="$(read_kv_conf "$WATCHDOG_CONF" FAIL_THRESHOLD "")"
+		case "$_v" in ''|*[!0-9]*) ;; *) _fail="$_v" ;; esac
+		_v="$(read_kv_conf "$WATCHDOG_CONF" COOLDOWN_WINDOW "")"
+		case "$_v" in ''|*[!0-9]*) ;; *) _cool_win="$_v" ;; esac
+		_v="$(read_kv_conf "$WATCHDOG_CONF" COOLDOWN_MAX "")"
+		case "$_v" in ''|*[!0-9]*) ;; *) _cool_max="$_v" ;; esac
+		_v="$(read_kv_conf "$WATCHDOG_CONF" WD_DNS_DOMAIN "")"
+		[ -n "$_v" ] && _dns_dom="$_v"
+		_v="$(read_kv_conf "$WATCHDOG_CONF" WD_SERVICES "")"
+		[ -n "$_v" ] && _svcs="$_v"
 	elif [ -r "$CRONTAB_FILE" ]; then
 		_wline="$(grep 'watchdog\.sh' "$CRONTAB_FILE" 2>/dev/null | head -n 1)"
 		case "$_wline" in
 		\#*) _enabled=false ;;
 		esac
 		_m="$(printf '%s' "$_wline" | sed -n 's|^#\?[[:space:]]*\*/\([0-9][0-9]*\)[[:space:]].*|\1|p')"
-		[ -n "$_m" ] && _interval="$_m"
+		case "$_m" in ''|*[!0-9]*) ;; *) _interval="$_m" ;; esac
 	fi
 
-	_svcs_json="$(csv_to_json_array "$_svcs")"
+	_svcs_json="$(safe_json_or "$(csv_to_json_array "$_svcs")" '["mosdns","mihomo","n1-tproxy"]')"
 
-	printf '{"enabled":%s,"interval_min":%d,"fail_threshold":%d,"cooldown_window":%d,"cooldown_max":%d,"dns_test_domain":"%s","services":%s}\n' \
-		"$_enabled" "${_interval:-2}" "${_fail:-2}" "${_cool_win:-600}" "${_cool_max:-2}" "$(jstr "$_dns_dom")" "$_svcs_json"
+	jq -cn \
+		--argjson enabled "$_enabled" \
+		--argjson interval_min "${_interval:-2}" \
+		--argjson fail_threshold "${_fail:-2}" \
+		--argjson cooldown_window "${_cool_win:-600}" \
+		--argjson cooldown_max "${_cool_max:-2}" \
+		--arg dns_test_domain "$_dns_dom" \
+		--argjson services "$_svcs_json" \
+		'{enabled:$enabled, interval_min:$interval_min, fail_threshold:$fail_threshold, cooldown_window:$cooldown_window, cooldown_max:$cooldown_max, dns_test_domain:$dns_test_domain, services:$services}'
 }
 
 parse_cron_entry() {
@@ -40,8 +52,9 @@ parse_cron_entry() {
 	_def_min="$2"
 	_def_hr="$3"
 	_def_dow="$4"
+	_fallback="$(printf '{"enabled":false,"minute":%d,"hour":%d,"dow":"%s"}' "$_def_min" "$_def_hr" "$_def_dow")"
 	if [ -r "$CRONTAB_FILE" ]; then
-		awk -v pat="$_pat" -v dm="$_def_min" -v dh="$_def_hr" -v dd="$_def_dow" '
+		_raw="$(awk -v pat="$_pat" -v dm="$_def_min" -v dh="$_def_hr" -v dd="$_def_dow" '
 			$0 ~ pat && !found {
 				found = 1
 				line = $0
@@ -63,23 +76,24 @@ parse_cron_entry() {
 				if (!found) { en = "false"; m = dm; h = dh; d = dd }
 				printf "{\"enabled\":%s,\"minute\":%d,\"hour\":%d,\"dow\":\"%s\"}\n", en, m+0, h+0, d
 			}
-		' "$CRONTAB_FILE" 2>/dev/null
+		' "$CRONTAB_FILE" 2>/dev/null || true)"
+		safe_json_or "$_raw" "$_fallback"
 	else
-		printf '{"enabled":false,"minute":%d,"hour":%d,"dow":"%s"}\n' "$_def_min" "$_def_hr" "$_def_dow"
+		echo "$_fallback"
 	fi
 }
 
 cmd_ops_info() {
-	_wd_cfg="$(read_watchdog_conf_json)"
+	_wd_cfg="$(safe_json_or "$(read_watchdog_conf_json)" '{"enabled":true,"interval_min":2,"fail_threshold":2,"cooldown_window":600,"cooldown_max":2,"dns_test_domain":"www.baidu.com","services":["mosdns","mihomo","n1-tproxy"]}')"
 	_wd_last="null"
-	if [ -r "$WATCH_STATE" ] && grep -q '"ts"' "$WATCH_STATE" 2>/dev/null; then
-		_cand="$(cat "$WATCH_STATE" 2>/dev/null)"
-		printf '%s' "$_cand" | jq -e '.ts' >/dev/null 2>&1 && _wd_last="$_cand"
+	if [ -r "$WATCH_STATE" ]; then
+		_cand="$(cat "$WATCH_STATE" 2>/dev/null || true)"
+		printf '%s' "$_cand" | jq -e 'type == "object" and (.ts != null)' >/dev/null 2>&1 && _wd_last="$_cand"
 	fi
 	_wd_dry="null"
-	if [ -r "$WATCH_DRY_STATE" ] && grep -q '"ts"' "$WATCH_DRY_STATE" 2>/dev/null; then
-		_cand="$(cat "$WATCH_DRY_STATE" 2>/dev/null)"
-		printf '%s' "$_cand" | jq -e '.ts' >/dev/null 2>&1 && _wd_dry="$_cand"
+	if [ -r "$WATCH_DRY_STATE" ]; then
+		_cand="$(cat "$WATCH_DRY_STATE" 2>/dev/null || true)"
+		printf '%s' "$_cand" | jq -e 'type == "object" and (.ts != null)' >/dev/null 2>&1 && _wd_dry="$_cand"
 	fi
 
 	_cr_rules="$(parse_cron_entry 'update-rules-and-sub\.sh' 30 4 0)"
@@ -94,6 +108,7 @@ cmd_ops_info() {
 		_snap_sz=0
 		_snap_mt=""
 	fi
+	case "$_snap_sz" in ''|*[!0-9]*) _snap_sz=0 ;; esac
 
 	jq -cn \
 		--argjson watchdog "$_wd_cfg" \
@@ -103,7 +118,7 @@ cmd_ops_info() {
 		--argjson cron_magpie "$_cr_magpie" \
 		--argjson snap_exists "$_snap_ex" \
 		--arg snap_path "$SNAPSHOT_FILE" \
-		--argjson snap_bytes "${_snap_sz:-0}" \
+		--argjson snap_bytes "$_snap_sz" \
 		--arg snap_mtime "$_snap_mt" \
 		'{
 			ok: true,
@@ -128,7 +143,7 @@ install_crontab_safe() {
 	atomic_replace_with_bak "$_src" "$CRONTAB_FILE" 600 || return 1
 	chown root:root "$CRONTAB_FILE" 2>/dev/null || true
 	chmod 600 "$CRONTAB_FILE" 2>/dev/null || true
-	/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+	safe_init_action cron reload 10 >/dev/null 2>&1 || safe_init_action cron restart 10 >/dev/null 2>&1 || true
 	return 0
 }
 
@@ -179,6 +194,25 @@ ensure_watchdog_conf_loader() {
 	rm -f "$_wtmp"
 }
 
+ops_write_watchdog_locked() {
+	_wconf="$1"
+	_wline="$2"
+	_rcron="$3"
+	mkdir -p "$CONFIG_DIR"
+	atomic_replace_with_bak "$_wconf" "$WATCHDOG_CONF" 644 || return 1
+	ensure_watchdog_conf_loader || true
+	if [ -r "$CRONTAB_FILE" ]; then
+		awk -v repl="$_wline" '
+			/watchdog\.sh/ { if (!done) { print repl; done=1 } next }
+			{ print }
+			END { if (!done) print repl }
+		' "$CRONTAB_FILE" >"$_rcron"
+	else
+		printf '%s\n' "$_wline" >"$_rcron"
+	fi
+	install_crontab_safe "$_rcron"
+}
+
 cmd_ops_save_watchdog() {
 	_in="$(read_payload_to_file "$@")" || { json_err "无法读取 Watchdog 配置"; exit 1; }
 	_work="$(mktemp -d /tmp/n1-wdsave.XXXXXX 2>/dev/null)" || { rm -f "$_in"; json_err "无法创建临时目录"; exit 1; }
@@ -213,7 +247,6 @@ cmd_ops_save_watchdog() {
 		exit 1
 	fi
 
-	# 校验服务白名单
 	_clean_svcs=""
 	for _s in $(printf '%s' "$_svcs" | tr ',' ' '); do
 		case "$_s" in
@@ -237,26 +270,16 @@ WD_DNS_DOMAIN="$_dom"
 WD_SERVICES="$_clean_svcs"
 EOF
 
-	mkdir -p "$CONFIG_DIR"
-	atomic_replace_with_bak "$_work/watchdog.conf" "$WATCHDOG_CONF" 644 || { json_err "写入 watchdog.conf 失败"; exit 1; }
-	ensure_watchdog_conf_loader || true
-
-	# 同步更新 /etc/crontabs/root 中的 watchdog 行
 	if [ "$_en" = "1" ]; then
 		_wline="*/${_int} * * * * /mnt/mmcblk2p4/net-stack/scripts/watchdog.sh >/dev/null 2>&1"
 	else
 		_wline="#DISABLED */${_int} * * * * /mnt/mmcblk2p4/net-stack/scripts/watchdog.sh >/dev/null 2>&1"
 	fi
-	if [ -r "$CRONTAB_FILE" ]; then
-		awk -v repl="$_wline" '
-			/watchdog\.sh/ { if (!done) { print repl; done=1 } next }
-			{ print }
-			END { if (!done) print repl }
-		' "$CRONTAB_FILE" >"$_work/root.cron"
-	else
-		printf '%s\n' "$_wline" >"$_work/root.cron"
+
+	if ! with_config_lock cron ops_write_watchdog_locked "$_work/watchdog.conf" "$_wline" "$_work/root.cron"; then
+		json_err "写入 watchdog.conf 或重载 crontab 失败"
+		exit 1
 	fi
-	install_crontab_safe "$_work/root.cron" || { json_err "更新 crontab 失败"; exit 1; }
 
 	json_ok "Watchdog 参数已保存并重载定时任务"
 }
@@ -266,10 +289,13 @@ cmd_ops_watchdog_dry() {
 		json_err "Watchdog 脚本不可执行"
 		exit 1
 	fi
-	run_tmo 20 "$WATCHDOG_SCRIPT" --dry-run >/dev/null 2>&1
+	run_tmo 20 "$WATCHDOG_SCRIPT" --dry-run </dev/null >/dev/null 2>&1 1000>&-
 	_rc=$?
 	_st="null"
-	[ -r "$WATCH_DRY_STATE" ] && jq -e '.ts' "$WATCH_DRY_STATE" >/dev/null 2>&1 && _st="$(cat "$WATCH_DRY_STATE")"
+	if [ -r "$WATCH_DRY_STATE" ]; then
+		_cand="$(cat "$WATCH_DRY_STATE" 2>/dev/null || true)"
+		printf '%s' "$_cand" | jq -e 'type == "object" and (.ts != null)' >/dev/null 2>&1 && _st="$_cand"
+	fi
 	_tail=""
 	[ -r "$WATCH_LOG" ] && _tail="$(tail -n 20 "$WATCH_LOG" 2>/dev/null | redact_stream)"
 	jq -cn --argjson rc "$_rc" --argjson state "$_st" --arg log_tail "$_tail" \
@@ -284,6 +310,26 @@ validate_cron_fields() {
 	[ "$_hr" -ge 0 ] && [ "$_hr" -le 23 ] || { echo "${_lbl}小时须在 0~23"; return 1; }
 	case "$_dow" in '*'|[0-6]) ;; *) echo "${_lbl}星期仅支持 * 或 0~6"; return 1 ;; esac
 	return 0
+}
+
+ops_write_cron_locked() {
+	_r_cmd="$1"
+	_m_cmd="$2"
+	_rcron="$3"
+	if [ -r "$CRONTAB_FILE" ]; then
+		awk -v rline="$_r_cmd" -v mline="$_m_cmd" '
+			/update-rules-and-sub\.sh/ { if (!rdone) { print rline; rdone=1 } next }
+			/update-magpie\.sh/ { if (!mdone) { print mline; mdone=1 } next }
+			{ print }
+			END {
+				if (!rdone) print rline
+				if (!mdone) print mline
+			}
+		' "$CRONTAB_FILE" >"$_rcron"
+	else
+		printf '%s\n%s\n' "$_r_cmd" "$_m_cmd" >"$_rcron"
+	fi
+	install_crontab_safe "$_rcron"
 }
 
 cmd_ops_save_cron() {
@@ -312,24 +358,13 @@ cmd_ops_save_cron() {
 	_r_cmd="${_r_min} ${_r_hr} * * ${_r_dow} /mnt/mmcblk2p4/net-stack/scripts/update-rules-and-sub.sh --all >/tmp/n1-update.log 2>&1"
 	[ "$_r_en" = "0" ] && _r_cmd="#DISABLED ${_r_cmd}"
 
-	_m_cmd="${_m_min} ${_m_hr} * * ${_m_dow} /mnt/mmcblk2p4/model-gateway/scripts/update-magpie.sh >/dev/null 2>&1"
+	_m_cmd="${_m_min} ${_m_hr} * * ${_m_dow} /mnt/mmcblk2p4/model-gateway/scripts/update-magpie.sh >>${MAGPIE_UPDATE_LOG} 2>&1"
 	[ "$_m_en" = "0" ] && _m_cmd="#DISABLED ${_m_cmd}"
 
-	if [ -r "$CRONTAB_FILE" ]; then
-		awk -v rline="$_r_cmd" -v mline="$_m_cmd" '
-			/update-rules-and-sub\.sh/ { if (!rdone) { print rline; rdone=1 } next }
-			/update-magpie\.sh/ { if (!mdone) { print mline; mdone=1 } next }
-			{ print }
-			END {
-				if (!rdone) print rline
-				if (!mdone) print mline
-			}
-		' "$CRONTAB_FILE" >"$_work/root.cron"
-	else
-		printf '%s\n%s\n' "$_r_cmd" "$_m_cmd" >"$_work/root.cron"
+	if ! with_config_lock cron ops_write_cron_locked "$_r_cmd" "$_m_cmd" "$_work/root.cron"; then
+		json_err "保存 /etc/crontabs/root 失败"
+		exit 1
 	fi
-
-	install_crontab_safe "$_work/root.cron" || { json_err "保存 /etc/crontabs/root 失败"; exit 1; }
 	json_ok "定时任务已保存（root:root 600）并重载 cron"
 }
 
@@ -345,8 +380,8 @@ cmd_ops_run_cron() {
 		(
 			flock -n 9 || exit 0
 			"$UPDATE_RULES_SCRIPT" --all >"$MANUAL_LOG" 2>&1
-		) 9>"$MANUAL_LOCK" </dev/null >/dev/null 2>&1 &
-		json_ok "已在后台启动规则与订阅更新，请稍后查看 update-rules 日志"
+		) 9>"$MANUAL_LOCK" </dev/null >/dev/null 2>&1 1000>&- &
+		json_ok "已在后台启动规则与订阅更新，请查看 update-rules 日志"
 		;;
 	magpie)
 		if pgrep -f '[u]pdate-magpie\.sh' >/dev/null 2>&1; then
@@ -356,9 +391,9 @@ cmd_ops_run_cron() {
 		[ -x "$UPDATE_MAGPIE_SCRIPT" ] || { json_err "Magpie 更新脚本不可执行"; exit 1; }
 		(
 			flock -n 9 || exit 0
-			"$UPDATE_MAGPIE_SCRIPT" --now >/dev/null 2>&1
-		) 9>"$MAGPIE_MANUAL_LOCK" </dev/null >/dev/null 2>&1 &
-		json_ok "已在后台启动 Magpie 更新，请稍后查看 update-magpie 日志"
+			"$UPDATE_MAGPIE_SCRIPT" --now >>"$MAGPIE_UPDATE_LOG" 2>&1
+		) 9>"$MAGPIE_MANUAL_LOCK" </dev/null >/dev/null 2>&1 1000>&- &
+		json_ok "已在后台启动 Magpie 更新，请查看 update-magpie 日志"
 		;;
 	*)
 		json_err "不支持的定时任务目标（仅支持 rules / magpie）"
@@ -435,57 +470,59 @@ cmd_ops_snapshot() {
 	mkdir -p "$_root/mosdns/config" "$_root/mihomo" "$_root/tproxy" "$_root/config" "$_root/cloudflared" "$_root/etc/crontabs"
 
 	_included=""
-	_add_copy() {
+	_add_redacted() {
 		_src="$1"; _rel="$2"
 		[ -r "$_src" ] || return 0
-		cp "$_src" "$_root/$_rel" 2>/dev/null || return 0
+		redact_stream <"$_src" >"$_root/$_rel" 2>/dev/null || return 0
 		_included="${_included}${_rel}\n"
 	}
 
-	_add_copy "$MOSDNS_CONF" "mosdns/config/config.yaml"
-	_add_copy "$MOSDNS_CFG_DIR/blacklist.txt" "mosdns/config/blacklist.txt"
-	_add_copy "$MOSDNS_CFG_DIR/whitelist.txt" "mosdns/config/whitelist.txt"
-	_add_copy "$MOSDNS_CFG_DIR/custom_cn.txt" "mosdns/config/custom_cn.txt"
-	_add_copy "$MOSDNS_CFG_DIR/custom_gfw.txt" "mosdns/config/custom_gfw.txt"
-	_add_copy "$TPROXY_SCRIPT" "tproxy/setup-tproxy.sh"
-	_add_copy "$TPROXY_CONF" "config/tproxy.conf"
-	_add_copy "$WATCHDOG_CONF" "config/watchdog.conf"
-	_add_copy "$CRONTAB_FILE" "etc/crontabs/root"
+	# 全部配置文件统一经过 redact_stream 脱敏（含 mosdns DoH query token、UUID、credentials-file、mgk_* 等）
+	_add_redacted "$MOSDNS_CONF" "mosdns/config/config.yaml"
+	_add_redacted "$MOSDNS_CFG_DIR/blacklist.txt" "mosdns/config/blacklist.txt"
+	_add_redacted "$MOSDNS_CFG_DIR/whitelist.txt" "mosdns/config/whitelist.txt"
+	_add_redacted "$MOSDNS_CFG_DIR/custom_cn.txt" "mosdns/config/custom_cn.txt"
+	_add_redacted "$MOSDNS_CFG_DIR/custom_gfw.txt" "mosdns/config/custom_gfw.txt"
+	_add_redacted "$TPROXY_SCRIPT" "tproxy/setup-tproxy.sh"
+	_add_redacted "$TPROXY_CONF" "config/tproxy.conf"
+	_add_redacted "$WATCHDOG_CONF" "config/watchdog.conf"
+	_add_redacted "$CRONTAB_FILE" "etc/crontabs/root"
 
-	# 脱敏拷贝 mihomo/header.yaml（绝不打包 .api-secret / .sub-url / config.yaml）
+	# 脱敏拷贝 mihomo/header.yaml（覆盖行首及任意缩进 secret: 并再过 redact_stream；绝不打包 .api-secret / .sub-url / config.yaml）
 	if [ -r "$MIHOMO_HEADER" ]; then
-		sed 's/^secret:.*/secret: "__API_SECRET__"/' "$MIHOMO_HEADER" >"$_root/mihomo/header.yaml" 2>/dev/null && \
+		sed 's/^\([[:space:]]*secret:[[:space:]]*\).*/\1"__API_SECRET__"/' "$MIHOMO_HEADER" \
+			| redact_stream >"$_root/mihomo/header.yaml" 2>/dev/null && \
 			_included="${_included}mihomo/header.yaml\n"
 	fi
-	# 脱敏拷贝 cloudflared/config.yml（绝不打包 credentials / .tunnel-token）
+	# 脱敏拷贝 cloudflared/config.yml（脱敏 tunnel UUID、credentials-file 路径；绝不打包 credentials/*.json / .tunnel-token）
 	if [ -r "$CF_CONF" ]; then
 		redact_stream <"$CF_CONF" >"$_root/cloudflared/config.yml" 2>/dev/null && \
 			_included="${_included}cloudflared/config.yml\n"
 	fi
 
-	printf 'created_at=%s\nnote=Sanitized N1 config snapshot (binaries and secrets excluded)\n' \
+	printf 'created_at=%s\nnote=Sanitized N1 config snapshot (binaries, keys, tokens, UUIDs and credential paths excluded/redacted)\n' \
 		"$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$_root/MANIFEST.txt"
 	_included="${_included}MANIFEST.txt\n"
 
-	_tmp_tar="${SNAPSHOT_FILE}.tmp.$$"
+	_tmp_tar="$(mktemp "${SNAPSHOT_FILE}.tmp.XXXXXX" 2>/dev/null)" || { json_err "无法创建快照临时文件"; exit 1; }
+	chmod 600 "$_tmp_tar" 2>/dev/null || true
 	if ! tar -czf "$_tmp_tar" -C "$_stage" n1-config-snapshot 2>/dev/null; then
 		rm -f "$_tmp_tar"
 		json_err "打包配置快照失败"
 		exit 1
 	fi
-	chmod 600 "$_tmp_tar"
 	mv -f "$_tmp_tar" "$SNAPSHOT_FILE"
 
 	_sz="$(file_bytes "$SNAPSHOT_FILE")"
 	_mt="$(file_mtime "$SNAPSHOT_FILE")"
-	_files_json="$(printf '%b' "$_included" | sed '/^$/d' | jq -R . | jq -cs .)"
+	_files_json="$(safe_json_or "$(printf '%b' "$_included" | sed '/^$/d' | jq -R . | jq -cs . 2>/dev/null || true)" '[]')"
 
 	jq -cn \
 		--arg path "$SNAPSHOT_FILE" \
 		--argjson size_bytes "${_sz:-0}" \
 		--arg mtime "$_mt" \
 		--argjson files "$_files_json" \
-		'{ok:true, path:$path, size_bytes:$size_bytes, mtime:$mtime, files:$files, message:"已生成脱敏配置快照（已排除大二进制与所有密钥文件）"}'
+		'{ok:true, path:$path, size_bytes:$size_bytes, mtime:$mtime, files:$files, message:"已生成脱敏配置快照（已排除大二进制与全部密钥/UUID）"}'
 }
 
 cmd_ops_snapshot_download() {

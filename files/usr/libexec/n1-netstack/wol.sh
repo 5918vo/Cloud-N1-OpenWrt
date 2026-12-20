@@ -1,61 +1,40 @@
 #!/bin/sh
 # wol.sh — 一键 WOL 远程唤醒（etherwake 优先 + Lua/nixio 102 字节 UDP:9 广播兜底）
-# 主机列表持久化在 /mnt/mmcblk2p4/net-stack/config/wol-hosts.json（绝不入 Git）
+# 主机列表持久化在 /mnt/mmcblk2p4/net-stack/config/wol-hosts.json（零硬编码个人主机/MAC/网段）
 
 WOL_HOSTS_FILE="$CONFIG_DIR/wol-hosts.json"
 
-wol_valid_mac() {
-	printf '%s' "$1" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'
-}
-
 wol_norm_mac() {
-	printf '%s' "$1" | tr 'a-f' 'A-F'
-}
-
-wol_valid_ip() {
-	_ip="$1"
-	printf '%s' "$_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
-	awk -v ip="$_ip" 'BEGIN {
-		n = split(ip, a, ".")
-		if (n != 4) exit 1
-		for (i = 1; i <= 4; i++) {
-			if (a[i] + 0 < 0 || a[i] + 0 > 255) exit 1
-		}
-		exit 0
-	}'
+	printf '%s' "${1:-}" | tr 'a-f' 'A-F'
 }
 
 wol_valid_iface() {
-	printf '%s' "$1" | grep -qE '^[A-Za-z0-9._-]{1,15}$'
+	printf '%s' "${1:-}" | grep -qE '^[A-Za-z0-9._-]{1,15}$'
 }
 
 wol_valid_name() {
-	_nm="$1"
+	_nm="${1:-}"
 	[ -n "$_nm" ] || return 1
 	_len="$(printf '%s' "$_nm" | wc -c | tr -d ' ')"
-	[ "$_len" -le 96 ] || return 1
-	# 禁止控制字符及 shell 危险字符
+	[ "${_len:-0}" -le 96 ] || return 1
 	if printf '%s' "$_nm" | grep -qE '[[:cntrl:]`$\\|;<>]'; then
 		return 1
 	fi
 	return 0
 }
 
-# 首次初始化：若配置文件不存在，自动从 br-lan ARP 探测 192.168.5.19 预填（零硬编码真实 MAC）
-wol_ensure_init() {
+wol_init_file_locked() {
 	[ -f "$WOL_HOSTS_FILE" ] && return 0
 	mkdir -p "$CONFIG_DIR" 2>/dev/null || return 1
-	_mac19="$(ip neigh show dev br-lan 2>/dev/null | awk '$1 == "192.168.5.19" && $2 == "lladdr" { print $3; exit }')"
 	_tmp="$(mktemp /tmp/n1-wolinit.XXXXXX 2>/dev/null)" || return 1
-	if [ -n "$_mac19" ] && wol_valid_mac "$_mac19"; then
-		_mac_up="$(wol_norm_mac "$_mac19")"
-		jq -cn --arg mac "$_mac_up" \
-			'[{id:"win-19", name:"三楼 Windows (.19)", mac:$mac, ip:"192.168.5.19", iface:"br-lan"}]' >"$_tmp"
-	else
-		printf '[]\n' >"$_tmp"
-	fi
+	printf '[]\n' >"$_tmp"
 	atomic_replace_with_bak "$_tmp" "$WOL_HOSTS_FILE" 644 || true
 	rm -f "$_tmp"
+}
+
+wol_ensure_init() {
+	[ -f "$WOL_HOSTS_FILE" ] && return 0
+	with_config_lock wol wol_init_file_locked
 }
 
 wol_read_hosts_json() {
@@ -67,10 +46,11 @@ wol_read_hosts_json() {
 	fi
 }
 
-# 读取当前 br-lan ARP 状态映射（lowercase MAC -> {ip, state}）
+# 读取当前 br-lan ARP 状态映射（动态匹配 LAN 网段前缀，lowercase MAC -> {ip, state}）
 wol_arp_map_json() {
-	ip neigh show dev br-lan 2>/dev/null | awk '
-		$1 ~ /^192\.168\.5\.[0-9]+$/ && $2 == "lladdr" && $3 ~ /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/ {
+	_pfx="$(lan_subnet_prefix)"
+	_raw="$(ip neigh show dev br-lan 2>/dev/null | awk -v pfx="$_pfx" '
+		index($1, pfx) == 1 && $2 == "lladdr" && $3 ~ /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/ {
 			mac = tolower($3)
 			st = $NF
 			if (st == "") st = "UNKNOWN"
@@ -80,11 +60,12 @@ wol_arp_map_json() {
 		reduce (inputs | split("\t")) as $r ({};
 			if ($r | length) >= 3 then .[$r[0]] = { ip: $r[1], state: $r[2] } else . end
 		)
-	' 2>/dev/null || echo '{}'
+	' 2>/dev/null || true)"
+	safe_json_or "$_raw" '{}'
 }
 
 cmd_wol_list() {
-	_hosts="$(wol_read_hosts_json)"
+	_hosts="$(safe_json_or "$(wol_read_hosts_json)" '[]')"
 	_arp="$(wol_arp_map_json)"
 	if command -v etherwake >/dev/null 2>&1; then
 		_ew=true
@@ -118,18 +99,13 @@ cmd_wol_list() {
 		}'
 }
 
-cmd_wol_save() {
-	_in="$(read_payload_to_file "$@")" || { json_err "无法读取 WOL 配置数据"; exit 2; }
-	_work="$(mktemp -d /tmp/n1-wolsave.XXXXXX 2>/dev/null)" || { rm -f "$_in"; json_err "无法创建临时目录"; exit 1; }
-	trap 'rm -f "$_in"; rm -rf "$_work"' EXIT
+wol_save_locked() {
+	_in="$1"
+	_work="$2"
+	_err_file="$3"
 
-	if ! jq -e 'type == "object"' "$_in" >/dev/null 2>&1; then
-		json_err "JSON 格式无效"
-		exit 2
-	fi
-
-	wol_ensure_init || true
-	_cur="$(wol_read_hosts_json)"
+	wol_init_file_locked || true
+	_cur="$(safe_json_or "$(wol_read_hosts_json)" '[]')"
 	_act="$(jq -r '.action // ""' "$_in")"
 
 	case "$_act" in
@@ -140,12 +116,22 @@ cmd_wol_save() {
 		_iface="$(jq -r '.iface // "br-lan"' "$_in" | tr -d ' \r\n')"
 		[ -n "$_iface" ] || _iface="br-lan"
 
-		wol_valid_name "$_name" || { json_err "主机名称不能为空且不能包含特殊控制字符"; exit 2; }
-		wol_valid_mac "$_mac" || { json_err "MAC 地址格式无效（示例：AA:BB:CC:DD:EE:FF）"; exit 2; }
-		if [ -n "$_ip" ]; then
-			wol_valid_ip "$_ip" || { json_err "IPv4 地址格式无效"; exit 2; }
+		if ! wol_valid_name "$_name"; then
+			printf '%s' "主机名称不能为空且不能包含特殊控制字符" >"$_err_file"
+			return 2
 		fi
-		wol_valid_iface "$_iface" || { json_err "网络接口名称无效"; exit 2; }
+		if ! valid_mac "$_mac"; then
+			printf '%s' "MAC 地址格式无效（示例：AA:BB:CC:DD:EE:FF）" >"$_err_file"
+			return 2
+		fi
+		if [ -n "$_ip" ] && ! valid_ipv4 "$_ip"; then
+			printf '%s' "IPv4 地址格式无效" >"$_err_file"
+			return 2
+		fi
+		if ! wol_valid_iface "$_iface"; then
+			printf '%s' "网络接口名称无效" >"$_err_file"
+			return 2
+		fi
 
 		_mac_up="$(wol_norm_mac "$_mac")"
 		_id="$(jq -r '.id // ""' "$_in" | tr -cd 'A-Za-z0-9_-')"
@@ -166,7 +152,10 @@ cmd_wol_save() {
 		_mac="$(jq -r '.mac // ""' "$_in" | tr -d ' \r\n')"
 		_id="$(jq -r '.id // ""' "$_in" | tr -d ' \r\n')"
 		if [ -n "$_mac" ]; then
-			wol_valid_mac "$_mac" || { json_err "待删除的 MAC 地址格式无效"; exit 2; }
+			if ! valid_mac "$_mac"; then
+				printf '%s' "待删除的 MAC 地址格式无效" >"$_err_file"
+				return 2
+			fi
 			_mac_up="$(wol_norm_mac "$_mac")"
 			printf '%s' "$_cur" | jq --arg mac "$_mac_up" \
 				'[.[] | select((.mac | ascii_upcase) != $mac)]' >"$_work/wol-hosts.json"
@@ -174,20 +163,19 @@ cmd_wol_save() {
 			printf '%s' "$_cur" | jq --arg id "$_id" \
 				'[.[] | select(.id != $id)]' >"$_work/wol-hosts.json"
 		else
-			json_err "请提供要删除的主机 MAC 或 ID"
-			exit 2
+			printf '%s' "请提供要删除的主机 MAC 或 ID" >"$_err_file"
+			return 2
 		fi
 		;;
 	"")
 		if ! jq -e '.hosts | type == "array"' "$_in" >/dev/null 2>&1; then
-			json_err "缺少 action 或 hosts 列表"
-			exit 2
+			printf '%s' "缺少 action 或 hosts 列表" >"$_err_file"
+			return 2
 		fi
-		# 逐项校验完整列表
 		_cnt="$(jq '.hosts | length' "$_in")"
 		if [ "${_cnt:-0}" -gt 64 ]; then
-			json_err "WOL 主机列表最多支持 64 条"
-			exit 2
+			printf '%s' "WOL 主机列表最多支持 64 条" >"$_err_file"
+			return 2
 		fi
 		_idx=0
 		: >"$_work/validated.ndjson"
@@ -197,12 +185,22 @@ cmd_wol_save() {
 			_ip="$(jq -r ".hosts[$_idx].ip // \"\"" "$_in" | tr -d ' \r\n')"
 			_iface="$(jq -r ".hosts[$_idx].iface // \"br-lan\"" "$_in" | tr -d ' \r\n')"
 			[ -n "$_iface" ] || _iface="br-lan"
-			wol_valid_name "$_name" || { json_err "第 $((_idx + 1)) 条主机名称无效"; exit 2; }
-			wol_valid_mac "$_mac" || { json_err "第 $((_idx + 1)) 条 MAC 地址格式无效"; exit 2; }
-			if [ -n "$_ip" ]; then
-				wol_valid_ip "$_ip" || { json_err "第 $((_idx + 1)) 条 IPv4 格式无效"; exit 2; }
+			if ! wol_valid_name "$_name"; then
+				printf '%s' "第 $((_idx + 1)) 条主机名称无效" >"$_err_file"
+				return 2
 			fi
-			wol_valid_iface "$_iface" || { json_err "第 $((_idx + 1)) 条接口名无效"; exit 2; }
+			if ! valid_mac "$_mac"; then
+				printf '%s' "第 $((_idx + 1)) 条 MAC 地址格式无效" >"$_err_file"
+				return 2
+			fi
+			if [ -n "$_ip" ] && ! valid_ipv4 "$_ip"; then
+				printf '%s' "第 $((_idx + 1)) 条 IPv4 格式无效" >"$_err_file"
+				return 2
+			fi
+			if ! wol_valid_iface "$_iface"; then
+				printf '%s' "第 $((_idx + 1)) 条接口名无效" >"$_err_file"
+				return 2
+			fi
 			_mac_up="$(wol_norm_mac "$_mac")"
 			_id="$(jq -r ".hosts[$_idx].id // \"\"" "$_in" | tr -cd 'A-Za-z0-9_-')"
 			[ -n "$_id" ] || _id="wol-$(printf '%s' "$_mac_up" | tr -d ':' | cut -c7-12 | tr 'A-F' 'a-f')"
@@ -213,18 +211,40 @@ cmd_wol_save() {
 		jq -s '.' "$_work/validated.ndjson" >"$_work/wol-hosts.json"
 		;;
 	*)
-		json_err "不支持的 WOL 保存动作: $_act"
-		exit 2
+		printf '%s' "不支持的 WOL 保存动作: $_act" >"$_err_file"
+		return 2
 		;;
 	esac
 
 	mkdir -p "$CONFIG_DIR"
 	if ! atomic_replace_with_bak "$_work/wol-hosts.json" "$WOL_HOSTS_FILE" 644; then
-		json_err "保存 WOL 主机列表失败"
-		exit 1
+		printf '%s' "保存 WOL 主机列表失败" >"$_err_file"
+		return 1
+	fi
+	return 0
+}
+
+cmd_wol_save() {
+	_in="$(read_payload_to_file "$@")" || { json_err "无法读取 WOL 配置数据"; exit 2; }
+	_work="$(mktemp -d /tmp/n1-wolsave.XXXXXX 2>/dev/null)" || { rm -f "$_in"; json_err "无法创建临时目录"; exit 1; }
+	trap 'rm -f "$_in"; rm -rf "$_work"' EXIT
+
+	if ! jq -e 'type == "object"' "$_in" >/dev/null 2>&1; then
+		json_err "JSON 格式无效"
+		exit 2
 	fi
 
-	_saved="$(cat "$WOL_HOSTS_FILE")"
+	_err_file="$_work/err.txt"
+	: >"$_err_file"
+	with_config_lock wol wol_save_locked "$_in" "$_work" "$_err_file"
+	_rc=$?
+	if [ "$_rc" -ne 0 ]; then
+		_msg="$(cat "$_err_file" 2>/dev/null || true)"
+		json_err "${_msg:-保存 WOL 主机列表失败}"
+		exit "$_rc"
+	fi
+
+	_saved="$(safe_json_or "$(cat "$WOL_HOSTS_FILE" 2>/dev/null || true)" '[]')"
 	jq -cn --argjson hosts "$_saved" '{ok:true, hosts:$hosts, message:"WOL 主机列表已保存"}'
 }
 
@@ -296,7 +316,7 @@ cmd_wol_wake() {
 
 	[ -n "$_iface" ] || _iface="br-lan"
 
-	if ! wol_valid_mac "$_mac"; then
+	if ! valid_mac "$_mac"; then
 		json_err "MAC 地址格式无效（须为 XX:XX:XX:XX:XX:XX）"
 		exit 2
 	fi
@@ -311,11 +331,10 @@ cmd_wol_wake() {
 
 	if command -v etherwake >/dev/null 2>&1; then
 		_method="etherwake"
-		_err="$(etherwake -b -i "$_iface" "$_mac_up" 2>&1)"
+		_err="$(etherwake -b -i "$_iface" "$_mac_up" </dev/null 2>&1)"
 		_rc=$?
 		if [ "$_rc" -ne 0 ]; then
-			# 某些构建不支持 -b，回退无 -b 调用
-			_err="$(etherwake -i "$_iface" "$_mac_up" 2>&1)"
+			_err="$(etherwake -i "$_iface" "$_mac_up" </dev/null 2>&1)"
 			_rc=$?
 		fi
 	elif command -v lua >/dev/null 2>&1; then
